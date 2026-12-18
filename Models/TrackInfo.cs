@@ -3,6 +3,13 @@ using System.Windows.Media.Imaging;
 
 namespace SpotifyDynamicIsland.Models;
 
+public enum RepeatMode
+{
+    None = 0,
+    List = 1,
+    Track = 2
+}
+
 public sealed class TrackInfo
 {
     public string Title { get; set; } = string.Empty;
@@ -10,6 +17,10 @@ public sealed class TrackInfo
     public string Album { get; set; } = string.Empty;
     public string SourceAppId { get; set; } = string.Empty;
     public bool IsPlaying { get; set; }
+    public bool IsShuffleActive { get; set; }
+    public RepeatMode RepeatMode { get; set; }
+    public bool CanShuffle { get; set; }
+    public bool CanRepeat { get; set; }
     public TimeSpan Position { get; set; }
     public TimeSpan Duration { get; set; }
     public DateTimeOffset TimelineUpdatedAt { get; set; } = DateTimeOffset.UtcNow;

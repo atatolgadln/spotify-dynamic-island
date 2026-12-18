@@ -90,6 +90,62 @@ public sealed class MediaService : IDisposable
         }
     }
 
+    public async Task<bool> ToggleShuffleAsync()
+    {
+        var session = _activeSession;
+        if (session is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var playback = session.GetPlaybackInfo();
+            bool target = !(playback?.IsShuffleActive == true);
+            bool ok = await session.TryChangeShuffleActiveAsync(target).AsTask();
+            if (ok)
+            {
+                _ = PushCurrentTrackAsync();
+            }
+            return ok;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> CycleRepeatModeAsync()
+    {
+        var session = _activeSession;
+        if (session is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var current = session.GetPlaybackInfo()?.AutoRepeatMode ?? Windows.Media.MediaPlaybackAutoRepeatMode.None;
+            var next = current switch
+            {
+                Windows.Media.MediaPlaybackAutoRepeatMode.None => Windows.Media.MediaPlaybackAutoRepeatMode.List,
+                Windows.Media.MediaPlaybackAutoRepeatMode.List => Windows.Media.MediaPlaybackAutoRepeatMode.Track,
+                _ => Windows.Media.MediaPlaybackAutoRepeatMode.None,
+            };
+
+            bool ok = await session.TryChangeAutoRepeatModeAsync(next).AsTask();
+            if (ok)
+            {
+                _ = PushCurrentTrackAsync();
+            }
+            return ok;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -303,6 +359,13 @@ public sealed class MediaService : IDisposable
                 _lastAccentColor = accentColor;
             }
 
+            var repeatMode = playback?.AutoRepeatMode switch
+            {
+                Windows.Media.MediaPlaybackAutoRepeatMode.List => RepeatMode.List,
+                Windows.Media.MediaPlaybackAutoRepeatMode.Track => RepeatMode.Track,
+                _ => RepeatMode.None,
+            };
+
             var track = new TrackInfo
             {
                 Title = title,
@@ -310,6 +373,10 @@ public sealed class MediaService : IDisposable
                 Album = album,
                 SourceAppId = session.SourceAppUserModelId ?? string.Empty,
                 IsPlaying = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                IsShuffleActive = playback?.IsShuffleActive == true,
+                RepeatMode = repeatMode,
+                CanShuffle = playback?.Controls?.IsShuffleEnabled == true,
+                CanRepeat = playback?.Controls?.IsRepeatEnabled == true,
                 Position = timeline is not null ? Normalize(timeline.Position) : TimeSpan.Zero,
                 Duration = timeline is not null ? Normalize(timeline.EndTime) : TimeSpan.Zero,
                 TimelineUpdatedAt = timelineUpdatedAt,

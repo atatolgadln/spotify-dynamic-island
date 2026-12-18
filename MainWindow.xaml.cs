@@ -553,6 +553,7 @@ namespace SpotifyDynamicIsland
             }
 
             UpdatePlayPauseGlyph();
+            UpdateShuffleRepeatVisuals();
             UpdateLyricsVisibility();
             UpdateCollapsedLabel(animate: true);
 
@@ -930,6 +931,7 @@ namespace SpotifyDynamicIsland
             SeekBar.AccentBrush = seekBrush;
 
             ApplyEqualizerColors();
+            UpdateShuffleRepeatVisuals();
         }
 
         private void ApplyEqualizerColors()
@@ -1629,6 +1631,54 @@ namespace SpotifyDynamicIsland
             }
 
             _ = RunTransportAsync(() => _mediaService.NextTrackAsync(), 1);
+        }
+
+        private void OnShuffleClick(object sender, RoutedEventArgs e)
+        {
+            if (_isDisposed || _transportBusy || _track is null)
+            {
+                return;
+            }
+
+            _track.IsShuffleActive = !_track.IsShuffleActive;
+            UpdateShuffleRepeatVisuals();
+            _ = RunTransportAsync(async () => { _ = await _mediaService.ToggleShuffleAsync(); }, 2);
+        }
+
+        private void OnRepeatClick(object sender, RoutedEventArgs e)
+        {
+            if (_isDisposed || _transportBusy || _track is null)
+            {
+                return;
+            }
+
+            _track.RepeatMode = _track.RepeatMode switch
+            {
+                RepeatMode.None => RepeatMode.List,
+                RepeatMode.List => RepeatMode.Track,
+                _ => RepeatMode.None,
+            };
+            UpdateShuffleRepeatVisuals();
+            _ = RunTransportAsync(async () => { _ = await _mediaService.CycleRepeatModeAsync(); }, 3);
+        }
+
+        private void UpdateShuffleRepeatVisuals()
+        {
+            TrackInfo? track = _track;
+            SolidColorBrush accentBrush = CreateFrozenBrush(_accentColor);
+            SolidColorBrush inactiveBrush = CreateFrozenBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF));
+
+            bool shuffleOn = track?.IsShuffleActive == true;
+            ShuffleButton.Foreground = shuffleOn ? accentBrush : inactiveBrush;
+            ShuffleDot.Fill = accentBrush;
+            ShuffleDot.Visibility = shuffleOn ? Visibility.Visible : Visibility.Hidden;
+
+            RepeatMode repeat = track?.RepeatMode ?? RepeatMode.None;
+            bool repeatOn = repeat != RepeatMode.None;
+            RepeatButton.Foreground = repeatOn ? accentBrush : inactiveBrush;
+            RepeatGlyph.Text = repeat == RepeatMode.Track ? "\uE8ED" : "\uE8EE";
+            RepeatDot.Fill = accentBrush;
+            RepeatDot.Visibility = repeatOn ? Visibility.Visible : Visibility.Hidden;
         }
 
         private async Task RunTransportAsync(Func<Task> action, int kind)

@@ -286,15 +286,33 @@
                             </Grid>
                         </Grid>
 
-                        <!-- Row 4: One UI Centered Transport Controls -->
+                        <!-- Row 4: One UI Centered 5-Button Transport Controls -->
                         <Grid Grid.Row="4" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="54" />
+                                <ColumnDefinition Width="44" />
+                                <ColumnDefinition Width="48" />
                                 <ColumnDefinition Width="64" />
-                                <ColumnDefinition Width="54" />
+                                <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="44" />
                             </Grid.ColumnDefinitions>
 
-                            <Button x:Name="PrevButton" Grid.Column="0"
+                            <Button x:Name="ShuffleButton" Grid.Column="0"
+                                    Width="36" Height="36"
+                                    Style="{StaticResource IconButtonStyle}"
+                                    Foreground="#80FFFFFF"
+                                    ToolTip="Karıştır (Shuffle)"
+                                    Click="OnShuffleClick">
+                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <TextBlock x:Name="ShuffleGlyph"
+                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                               FontSize="14" Text="&#xE8B1;"
+                                               HorizontalAlignment="Center" />
+                                    <Ellipse x:Name="ShuffleDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
+                                             Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="PrevButton" Grid.Column="1"
                                     Width="40" Height="40"
                                     Style="{StaticResource IconButtonStyle}"
                                     Click="OnPreviousClick">
@@ -302,17 +320,33 @@
                                       Data="M 0,0 L 2.2,0 L 2.2,13 L 0,13 Z M 3.5,6.5 L 15,0 L 15,13 Z" />
                             </Button>
 
-                            <Button x:Name="PlayPauseButton" Grid.Column="1"
+                            <Button x:Name="PlayPauseButton" Grid.Column="2"
                                     Style="{StaticResource PlayPauseButtonStyle}"
                                     Tag="False"
                                     Click="OnPlayPauseClick" />
 
-                            <Button x:Name="NextButton" Grid.Column="2"
+                            <Button x:Name="NextButton" Grid.Column="3"
                                     Width="40" Height="40"
                                     Style="{StaticResource IconButtonStyle}"
                                     Click="OnNextClick">
                                 <Path Style="{StaticResource GlyphPathStyle}" Width="16" Height="13"
                                       Data="M 0,0 L 11.5,6.5 L 0,13 Z M 13.8,0 L 16,0 L 16,13 L 13.8,13 Z" />
+                            </Button>
+
+                            <Button x:Name="RepeatButton" Grid.Column="4"
+                                    Width="36" Height="36"
+                                    Style="{StaticResource IconButtonStyle}"
+                                    Foreground="#80FFFFFF"
+                                    ToolTip="Tekrarla (Repeat)"
+                                    Click="OnRepeatClick">
+                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <TextBlock x:Name="RepeatGlyph"
+                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                               FontSize="14" Text="&#xE8EE;"
+                                               HorizontalAlignment="Center" />
+                                    <Ellipse x:Name="RepeatDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
+                                             Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
+                                </StackPanel>
                             </Button>
                         </Grid>
                     </Grid>

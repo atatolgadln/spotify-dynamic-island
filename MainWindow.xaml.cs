@@ -65,7 +65,7 @@ namespace SpotifyDynamicIsland
         private readonly MediaService _mediaService;
         private readonly LyricsService _lyricsService;
         private readonly SettingsService _settingsService;
-        private readonly AppSettings _settings;
+        private AppSettings _settings;
 
         // ---- State -----------------------------------------------------------
         private TrackInfo? _track;
@@ -426,6 +426,7 @@ namespace SpotifyDynamicIsland
                 return;
             }
 
+            _settings = _settingsService.Load();
             RefreshPosition();
             ApplyEqualizerColors();
             UpdateCollapsedLabel(animate: true);

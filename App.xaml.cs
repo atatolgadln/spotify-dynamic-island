@@ -1,0 +1,446 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+using SpotifyDynamicIsland.Models;
+using SpotifyDynamicIsland.Services;
+using Drawing = System.Drawing;
+using WinForms = System.Windows.Forms;
+
+namespace SpotifyDynamicIsland
+{
+    /// <summary>
+    /// Application entry point: enforces single-instance, owns the tray icon
+    /// (drawn entirely in code — no .ico files) and wires the WinUI 3 tray
+    /// popup menu to <see cref="SettingsService"/>, <see cref="MediaService"/>
+    /// and <see cref="MainWindow"/>.
+    /// </summary>
+    public partial class App : System.Windows.Application
+    {
+        private const string MutexName = "SpotifyDynamicIsland_SingleInstance_Mutex";
+        private const string AppDisplayName = "Spotify Dynamic Island";
+
+        private Mutex? _singleInstanceMutex;
+        private bool _ownsMutex;
+        private WinForms.NotifyIcon? _notifyIcon;
+        private TrayMenuWindow? _trayMenuWindow;
+        private Drawing.Icon? _trayIcon;
+        private MainWindow? _mainWindow;
+        private MediaService? _mediaService;
+        private LyricsService? _lyricsService;
+        private SettingsService? _settingsService;
+        private AppSettings? _settings;
+        private bool _isExiting;
+
+        protected override void OnStartup(StartupEventArgs e)
+        {
+            base.OnStartup(e);
+
+            // WPF and WinForms share this thread; make sure WinForms never
+            // installs its own synchronization context or message loop.
+            WinForms.Application.EnableVisualStyles();
+            DispatcherUnhandledException += OnDispatcherUnhandledException;
+
+            if (!AcquireSingleInstance())
+            {
+                Shutdown();
+                return;
+            }
+
+            try
+            {
+                _settingsService = new SettingsService();
+                _settings = _settingsService.Load();
+                _mediaService = new MediaService();
+                _lyricsService = new LyricsService();
+
+                _mainWindow = new MainWindow(_mediaService, _lyricsService, _settingsService);
+                _mainWindow.Show();
+
+                CreateTrayIcon();
+
+                // Initialize asynchronously: failures must never take the app down.
+                _ = InitializeMediaAsync(_mediaService);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                ExitApplication();
+            }
+        }
+
+        // ------------------------------------------------------------------
+        //  Single instance
+        // ------------------------------------------------------------------
+
+        private bool AcquireSingleInstance()
+        {
+            try
+            {
+                _singleInstanceMutex = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
+                _ownsMutex = createdNew;
+                if (!createdNew)
+                {
+                    // Never release a mutex owned by another process; just drop our handle.
+                    _singleInstanceMutex.Dispose();
+                    _singleInstanceMutex = null;
+                    _ownsMutex = false;
+                }
+
+                return createdNew;
+            }
+            catch (AbandonedMutexException)
+            {
+                // Previous instance crashed without releasing the mutex; we own it now.
+                _ownsMutex = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // If the mutex cannot be created at all, prefer running over a silent no-op.
+                System.Diagnostics.Debug.WriteLine(ex);
+                _ownsMutex = false;
+                return true;
+            }
+        }
+
+        // ------------------------------------------------------------------
+        //  Media initialization
+        // ------------------------------------------------------------------
+
+        private static async Task InitializeMediaAsync(MediaService mediaService)
+        {
+            try
+            {
+                await mediaService.InitializeAsync();
+            }
+            catch (Exception ex)
+            {
+                // No active media session (or API unavailable): the island simply idles.
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        //  Tray icon (drawn procedurally — zero external .ico files)
+        // ------------------------------------------------------------------
+
+        private void CreateTrayIcon()
+        {
+            _trayIcon = CreateTrayIconBitmap();
+
+            _notifyIcon = new WinForms.NotifyIcon
+            {
+                Icon = _trayIcon,
+                Text = AppDisplayName,
+                Visible = true,
+            };
+            _notifyIcon.MouseClick += OnTrayMouseClick;
+        }
+
+        /// <summary>
+        /// Draws the 32×32 tray icon procedurally: an obsidian pill with a glowing
+        /// Spotify-green accent ring. The icon is cloned from its HICON so the icon
+        /// owns its handle, and the temporary GDI handle is destroyed immediately.
+        /// </summary>
+        private static Drawing.Icon CreateTrayIconBitmap()
+        {
+            const int size = 32;
+
+            using var bitmap = new Drawing.Bitmap(size, size, Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Drawing.Graphics.FromImage(bitmap))
+            {
+                g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.CompositingQuality = Drawing.Drawing2D.CompositingQuality.HighQuality;
+                g.Clear(Drawing.Color.Transparent);
+
+                var bounds = new Drawing.Rectangle(1, 6, size - 2, size - 12);
+
+                // Obsidian pill body.
+                using (var bodyPath = CreateRoundedRectangle(bounds, bounds.Height / 2f))
+                using (var bodyBrush = new Drawing.Drawing2D.LinearGradientBrush(
+                    new Drawing.PointF(0, bounds.Top),
+                    new Drawing.PointF(0, bounds.Bottom),
+                    Drawing.Color.FromArgb(255, 40, 43, 52),
+                    Drawing.Color.FromArgb(255, 9, 10, 13)))
+                {
+                    g.FillPath(bodyBrush, bodyPath);
+                }
+
+                // Subtle glassy rim highlight.
+                var highlightRect = new Drawing.Rectangle(bounds.X + 2, bounds.Y + 1, bounds.Width - 4, bounds.Height - 2);
+                using (var highlightPath = CreateRoundedRectangle(highlightRect, highlightRect.Height / 2f))
+                using (var highlightPen = new Drawing.Pen(Drawing.Color.FromArgb(64, 255, 255, 255), 1f))
+                {
+                    g.DrawPath(highlightPen, highlightPath);
+                }
+
+                // Spotify-green accent ring with a soft outer glow.
+                const int inset = 3;
+                var ringRect = new Drawing.Rectangle(
+                    bounds.X + inset,
+                    bounds.Y + inset,
+                    bounds.Width - inset * 2,
+                    bounds.Height - inset * 2);
+
+                using (var glowPen = new Drawing.Pen(Drawing.Color.FromArgb(72, 29, 185, 84), 4f))
+                {
+                    g.DrawEllipse(glowPen, ringRect);
+                }
+
+                using (var ringPen = new Drawing.Pen(Drawing.Color.FromArgb(255, 30, 215, 96), 2.2f))
+                {
+                    g.DrawEllipse(ringPen, ringRect);
+                }
+
+                // Small green centre dot.
+                using (var dotBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 30, 215, 96)))
+                {
+                    g.FillEllipse(dotBrush, size / 2f - 2.25f, size / 2f - 2.25f, 4.5f, 4.5f);
+                }
+            }
+
+            IntPtr hIcon = bitmap.GetHicon();
+            try
+            {
+                using Drawing.Icon temp = Drawing.Icon.FromHandle(hIcon);
+                return (Drawing.Icon)temp.Clone();
+            }
+            finally
+            {
+                DestroyIcon(hIcon);
+            }
+        }
+
+        private static Drawing.Drawing2D.GraphicsPath CreateRoundedRectangle(Drawing.Rectangle rect, float radius)
+        {
+            var path = new Drawing.Drawing2D.GraphicsPath();
+            float diameter = Math.Min(radius * 2f, Math.Min(rect.Width, rect.Height));
+
+            if (diameter <= 0f)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+
+            path.AddArc(rect.X, rect.Y, diameter, diameter, 180f, 90f);
+            path.AddArc(rect.Right - diameter, rect.Y, diameter, diameter, 270f, 90f);
+            path.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0f, 90f);
+            path.AddArc(rect.X, rect.Bottom - diameter, diameter, diameter, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        // ------------------------------------------------------------------
+        //  Tray interaction & window visibility
+        // ------------------------------------------------------------------
+
+        private void OnTrayMouseClick(object? sender, WinForms.MouseEventArgs e)
+        {
+            if (e.Button == WinForms.MouseButtons.Left)
+            {
+                ToggleWindowVisibility();
+            }
+            else if (e.Button == WinForms.MouseButtons.Right)
+            {
+                ShowTrayMenu();
+            }
+        }
+
+        private void ShowTrayMenu()
+        {
+            if (_isExiting || _settings is null || _settingsService is null || _mediaService is null)
+            {
+                return;
+            }
+
+            CloseTrayMenu();
+
+            var menu = new TrayMenuWindow(
+                _settings,
+                _settingsService,
+                _mediaService,
+                isMainWindowVisible: () => _mainWindow?.IsDockedVisible == true,
+                toggleMainWindow: ToggleWindowVisibility,
+                refreshMainWindow: () => _mainWindow?.RefreshFromSettings(),
+                exitApplication: ExitApplication);
+
+            menu.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_trayMenuWindow, menu))
+                {
+                    _trayMenuWindow = null;
+                }
+            };
+
+            _trayMenuWindow = menu;
+            menu.ShowNearCursor();
+        }
+
+        private void CloseTrayMenu()
+        {
+            TrayMenuWindow? menu = _trayMenuWindow;
+            _trayMenuWindow = null;
+            if (menu is null)
+            {
+                return;
+            }
+
+            try
+            {
+                menu.Close();
+            }
+            catch
+            {
+                // Window may already be closed.
+            }
+        }
+
+        private void ToggleWindowVisibility()
+        {
+            if (_mainWindow is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _mainWindow.ToggleDockVisibility();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        //  Shutdown
+        // ------------------------------------------------------------------
+
+        private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+        {
+            // A tray utility must survive transient UI / COM failures.
+            System.Diagnostics.Debug.WriteLine(e.Exception);
+            e.Handled = true;
+        }
+
+        private void DisposeTrayResources()
+        {
+            try
+            {
+                if (_notifyIcon is not null)
+                {
+                    _notifyIcon.Visible = false;
+                    _notifyIcon.MouseClick -= OnTrayMouseClick;
+                    _notifyIcon.Dispose();
+                    _notifyIcon = null;
+                }
+
+                CloseTrayMenu();
+
+                _trayIcon?.Dispose();
+                _trayIcon = null;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+
+        private void ExitApplication()
+        {
+            if (_isExiting)
+            {
+                return;
+            }
+
+            _isExiting = true;
+
+            DisposeTrayResources();
+
+            try
+            {
+                MainWindow? window = _mainWindow;
+                _mainWindow = null;
+                window?.PrepareForExit();
+                window?.Close();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+
+            try
+            {
+                MediaService? media = _mediaService;
+                _mediaService = null;
+                media?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+
+            Shutdown();
+        }
+
+        protected override void OnExit(ExitEventArgs e)
+        {
+            DispatcherUnhandledException -= OnDispatcherUnhandledException;
+
+            DisposeTrayResources();
+
+            try
+            {
+                MainWindow? window = _mainWindow;
+                _mainWindow = null;
+                window?.PrepareForExit();
+                window?.Close();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+
+            try
+            {
+                MediaService? media = _mediaService;
+                _mediaService = null;
+                media?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+
+            if (_singleInstanceMutex is not null)
+            {
+                try
+                {
+                    if (_ownsMutex)
+                    {
+                        _singleInstanceMutex.ReleaseMutex();
+                    }
+                }
+                catch
+                {
+                    // The mutex may already have been released / abandoned.
+                }
+                finally
+                {
+                    _singleInstanceMutex.Dispose();
+                    _singleInstanceMutex = null;
+                }
+            }
+
+            base.OnExit(e);
+        }
+    }
+}

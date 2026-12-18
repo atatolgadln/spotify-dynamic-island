@@ -1,0 +1,789 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using SpotifyDynamicIsland.Models;
+
+namespace SpotifyDynamicIsland.Services;
+
+/// <summary>
+/// Fetches time-synced lyrics from the free LRCLIB API with a two-level cache
+/// (in-memory + lightweight JSON disk cache) so repeated tracks resolve in under a millisecond
+/// without touching the network.
+/// </summary>
+public sealed class LyricsService
+{
+    private const string BaseUrl = "https://lrclib.net/api/";
+    private const string UserAgent = "SpotifyDynamicIsland/1.0";
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(8);
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+    };
+
+    /// <summary>Shared, connection-pooled client throttled by the max concurrent favourites we care about.</summary>
+    private static readonly HttpClient Http = CreateHttpClient();
+
+    /// <summary>Positive results only; drives the &lt;1ms repeat-song path (memory hit or disk hit).</summary>
+    private readonly ConcurrentDictionary<string, LyricsResult> _memory = new(StringComparer.Ordinal);
+
+    /// <summary>Tracks keys with an in-flight network fetch so duplicates don't stack up on a slow connection.</summary>
+    private readonly ConcurrentDictionary<string, byte> _inFlight = new(StringComparer.Ordinal);
+    private readonly string _cacheDir;
+    private readonly bool _writeDiskCache;
+
+    public LyricsService() : this(null, true)
+    {
+    }
+
+    /// <param name="cacheDirectory">Override for tests; defaults to %LocalAppData%\SpotifyDynamicIsland\lyrics_cache.</param>
+    /// <param name="writeDiskCache">Set to false to keep results in memory only (useful for unit tests).</param>
+    internal LyricsService(string? cacheDirectory, bool writeDiskCache)
+    {
+        _cacheDir = string.IsNullOrWhiteSpace(cacheDirectory)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SpotifyDynamicIsland", "lyrics_cache")
+            : cacheDirectory;
+        _writeDiskCache = writeDiskCache;
+    }
+
+    private static HttpClient CreateHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            MaxConnectionsPerServer = 4,
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = false,
+        };
+
+        var client = new HttpClient(handler)
+        {
+            BaseAddress = new Uri(BaseUrl, UriKind.Absolute),
+            Timeout = RequestTimeout,
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        return client;
+    }
+
+    /// <summary>
+    /// Looks up synced lyrics for the given track. Never throws for network/API failures:
+    /// failures simply resolve to an empty <see cref="LyricsResult"/> (cached in memory only
+    /// so a bad connection isn't hammered, but nothing permanent is persisted to disk).
+    /// </summary>
+    public async Task<LyricsResult> GetLyricsAsync(string artist, string title, string album, TimeSpan duration, CancellationToken ct = default)
+    {
+        var cleanArtist = Normalize(artist);
+        var cleanTitle = Normalize(title);
+        var cleanAlbum = Normalize(album);
+
+        if (cleanTitle.Length == 0)
+        {
+            return EmptyResult;
+        }
+
+        var durationSeconds = Math.Max(0, (int)Math.Round(duration.TotalSeconds));
+        var trackKey = BuildTrackKey(cleanArtist, cleanTitle, cleanAlbum, durationSeconds);
+
+        // Level 1: in-memory (includes negative/empty results, so we never spam LRCLIB).
+        if (_memory.TryGetValue(trackKey, out var inMemory))
+        {
+            return inMemory.HasSyncedLyrics ? AsCacheHit(inMemory) : inMemory;
+        }
+
+        // Level 2: disk cache (only positive results are ever persisted; negatives never touch the disk).
+        var disk = TryReadDiskCache(trackKey);
+        if (disk is not null)
+        {
+            // A concurrent caller may have finished the network fetch while we were reading the file;
+            // surface that newest result instead of the (slower) disk copy.
+            var winner = _memory.GetOrAdd(trackKey, disk);
+            return winner.HasSyncedLyrics ? AsCacheHit(winner) : winner;
+        }
+
+        // Avoid duplicated concurrent requests for the same track.
+        if (!_inFlight.TryAdd(trackKey, 0))
+        {
+            return EmptyResult;
+        }
+
+        try
+        {
+            var result = await FetchAsync(cleanArtist, cleanTitle, cleanAlbum, durationSeconds, ct).ConfigureAwait(false);
+            _memory[trackKey] = result;
+
+            if (result.HasSyncedLyrics && _writeDiskCache)
+            {
+                WriteDiskCache(trackKey, result);
+            }
+
+            return result;
+        }
+        finally
+        {
+            _inFlight.TryRemove(trackKey, out _);
+        }
+    }
+
+    private static async Task<LyricsResult> FetchAsync(string artist, string title, string album, int durationSeconds, CancellationToken ct)
+    {
+        // 1) Exact match endpoint.
+        var exact = await TryGetAsync(BuildGetUrl(artist, title, album, durationSeconds), ct).ConfigureAwait(false);
+        if (exact is not null)
+        {
+            var lines = ParseLrc(exact.SyncedLyrics);
+            if (lines.Count > 0)
+            {
+                return new LyricsResult { Lines = lines, PlainLyrics = exact.PlainLyrics };
+            }
+        }
+
+        // 2) Relaxed match endpoint.
+        var relaxed = await TrySearchAsync(artist, title, durationSeconds, ct).ConfigureAwait(false);
+        if (relaxed is not null)
+        {
+            var lines = ParseLrc(relaxed.SyncedLyrics);
+            if (lines.Count > 0)
+            {
+                return new LyricsResult { Lines = lines, PlainLyrics = relaxed.PlainLyrics };
+            }
+        }
+
+        // 3) Retry with slightly cleaned up title/artist (strip " - Remastered...", "(feat. ...)", etc.).
+        var strippedTitle = StripTitleNoise(title);
+        var strippedArtist = StripArtistNoise(artist);
+        var changed = !string.Equals(strippedTitle, title, StringComparison.Ordinal)
+                      || !string.Equals(strippedArtist, artist, StringComparison.Ordinal);
+
+        if (changed && strippedTitle.Length > 0)
+        {
+            var retry = await TryGetAsync(BuildGetUrl(strippedArtist, strippedTitle, CleanAlbum(album), durationSeconds), ct).ConfigureAwait(false);
+            if (retry is not null)
+            {
+                var lines = ParseLrc(retry.SyncedLyrics);
+                if (lines.Count > 0)
+                {
+                    return new LyricsResult { Lines = lines, PlainLyrics = retry.PlainLyrics };
+                }
+            }
+
+            var retrySearch = await TrySearchAsync(strippedArtist, strippedTitle, durationSeconds, ct).ConfigureAwait(false);
+            if (retrySearch is not null)
+            {
+                var lines = ParseLrc(retrySearch.SyncedLyrics);
+                if (lines.Count > 0)
+                {
+                    return new LyricsResult { Lines = lines, PlainLyrics = retrySearch.PlainLyrics };
+                }
+            }
+        }
+
+        return EmptyResult;
+    }
+
+    private static string BuildGetUrl(string artist, string title, string album, int durationSeconds)
+    {
+        var sb = new StringBuilder("get?");
+        sb.Append("artist_name=").Append(Uri.EscapeDataString(artist));
+        sb.Append("&track_name=").Append(Uri.EscapeDataString(title));
+        if (album.Length > 0)
+        {
+            sb.Append("&album_name=").Append(Uri.EscapeDataString(album));
+        }
+
+        sb.Append("&duration=").Append(durationSeconds.ToString(CultureInfo.InvariantCulture));
+        return sb.ToString();
+    }
+
+    private static string BuildSearchUrl(string artist, string title)
+    {
+        var sb = new StringBuilder("search?");
+        if (title.Length > 0)
+        {
+            sb.Append("track_name=").Append(Uri.EscapeDataString(title));
+        }
+
+        if (artist.Length > 0)
+        {
+            if (sb.Length > "search?".Length)
+            {
+                sb.Append('&');
+            }
+
+            sb.Append("artist_name=").Append(Uri.EscapeDataString(artist));
+        }
+
+        return sb.ToString();
+    }
+
+    private static async Task<LrcItem?> TryGetAsync(string relativeUrl, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await Http.GetAsync(relativeUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            return await ReadItemAsync(response, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<LrcItem?> TrySearchAsync(string artist, string title, int durationSeconds, CancellationToken ct)
+    {
+        if (title.Length == 0 && artist.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var response = await Http.GetAsync(BuildSearchUrl(artist, title), HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var candidates = await DeserializeBoundedAsync<List<LrcItem>>(response, ct).ConfigureAwait(false);
+            if (candidates is null || candidates.Count == 0)
+            {
+                return null;
+            }
+
+            LrcItem? best = null;
+            var bestScore = double.MaxValue;
+
+            foreach (var candidate in candidates)
+            {
+                if (candidate is null || string.IsNullOrWhiteSpace(candidate.SyncedLyrics))
+                {
+                    continue;
+                }
+
+                var score = ScoreCandidate(candidate, artist, title, durationSeconds);
+                if (best is null || score < bestScore)
+                {
+                    best = candidate;
+                    bestScore = score;
+                }
+            }
+
+            return best;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Lower is better: duration proximity dominates, text similarity breaks ties.</summary>
+    private static double ScoreCandidate(LrcItem candidate, string artist, string title, int durationSeconds)
+    {
+        // Duration proximity is the primary signal: a real match is almost always within a couple of seconds.
+        var score = candidate.Duration is > 0 && durationSeconds > 0
+            ? Math.Abs(candidate.Duration.Value - durationSeconds)
+            : 60;
+
+        // Text similarity only nudges the choice (weights are in "seconds" so they can't override a clear duration gap).
+        if (title.Length > 0 && !string.Equals(Normalize(candidate.TrackName), title, StringComparison.OrdinalIgnoreCase))
+        {
+            score += 3;
+        }
+
+        if (artist.Length > 0 && !Normalize(candidate.ArtistName).Contains(artist, StringComparison.OrdinalIgnoreCase))
+        {
+            score += 2;
+        }
+
+        return score;
+    }
+
+    private const int MaxHttpResponseBytes = 2 * 1024 * 1024; // 2 MB cap against oversized payloads
+
+    private static async Task<LrcItem?> ReadItemAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        return await DeserializeBoundedAsync<LrcItem>(response, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<T?> DeserializeBoundedAsync<T>(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength is > MaxHttpResponseBytes)
+        {
+            return default;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int totalRead = 0;
+        int read;
+        while ((read = await stream.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+        {
+            totalRead += read;
+            if (totalRead > MaxHttpResponseBytes)
+            {
+                return default;
+            }
+            buffer.Write(chunk, 0, read);
+        }
+
+        buffer.Position = 0;
+        return await JsonSerializer.DeserializeAsync<T>(buffer, JsonOptions, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Parses LRC content into chronologically sorted lines. Supports [mm:ss], [mm:ss.xx], [mm:ss.xxx],
+    /// multiple timestamps per line (e.g. [00:12.00][01:15.50]Chorus), ignores metadata tags such as
+    /// [ar:...], [ti:...], [offset:...] and trims empty/whitespace-only lyric lines.
+    /// </summary>
+    public static IReadOnlyList<LyricLine> ParseLrc(string? lrcContent)
+    {
+        if (string.IsNullOrWhiteSpace(lrcContent))
+        {
+            return Array.Empty<LyricLine>();
+        }
+
+        // Tolerate a UTF-8 BOM at the start of the payload; otherwise the first "[" would be missed.
+        var content = lrcContent[0] == '\uFEFF' ? lrcContent.Substring(1) : lrcContent;
+
+        var parsed = new List<LyricLine>();
+        var lines = content.Split('\n');
+
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            // Collect all leading timestamp tags on this line; anything after them is the lyric text.
+            // Lines must start with a timestamp tag, so metadata such as [ar:...], [ti:...], [offset:...]
+            // and plain-text lines are skipped with a single cheap check.
+            if (line[0] != '[')
+            {
+                continue;
+            }
+
+            var timestamps = new List<TimeSpan>();
+            var index = 0;
+
+            while (index < line.Length && line[index] == '[')
+            {
+                var close = line.IndexOf(']', index + 1);
+                if (close < 0)
+                {
+                    break;
+                }
+
+                if (!TryParseTimestamp(line.Substring(index + 1, close - index - 1), out var timestamp))
+                {
+                    // Hit a non-timestamp bracket (e.g. "[ar:" metadata or "[brackets]" inside lyric text): stop here.
+                    break;
+                }
+
+                timestamps.Add(timestamp);
+                index = close + 1;
+            }
+
+            if (timestamps.Count == 0)
+            {
+                continue;
+            }
+
+            // Anything after the last timestamp tag is the lyric text (kept verbatim, just trimmed).
+            var text = line.Substring(index).Trim();
+            if (text.Length == 0)
+            {
+                continue;
+            }
+
+            foreach (var timestamp in timestamps)
+            {
+                parsed.Add(new LyricLine(timestamp, text));
+            }
+        }
+
+        if (parsed.Count == 0)
+        {
+            return Array.Empty<LyricLine>();
+        }
+
+        parsed.Sort(static (a, b) => a.Timestamp.CompareTo(b.Timestamp));
+        return parsed;
+    }
+
+    /// <summary>
+    /// Binary search for the latest line whose timestamp is at or before <paramref name="position"/> + offset.
+    /// Returns -1 before the first line.
+    /// </summary>
+    public static int FindActiveLineIndex(IReadOnlyList<LyricLine> lines, TimeSpan position, int offsetMs = 0)
+    {
+        if (lines is null || lines.Count == 0)
+        {
+            return -1;
+        }
+
+        var target = position + TimeSpan.FromMilliseconds(offsetMs);
+        var low = 0;
+        var high = lines.Count - 1;
+        var result = -1;
+
+        while (low <= high)
+        {
+            var mid = low + ((high - low) >> 1);
+            if (lines[mid].Timestamp <= target)
+            {
+                result = mid;
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        return result;
+    }
+
+    private static bool TryParseTimestamp(string tag, out TimeSpan timestamp)
+    {
+        timestamp = TimeSpan.Zero;
+        if (string.IsNullOrEmpty(tag))
+        {
+            return false;
+        }
+
+        // Reject metadata tags like ar, ti, al, by, offset, length, re, ve.
+        // Time format: mm:ss, mm:ss.x, mm:ss.xx, mm:ss.xxx, or with a colon as the fraction separator.
+        var colon = tag.IndexOf(':');
+        if (colon <= 0 || colon == tag.Length - 1)
+        {
+            return false;
+        }
+
+        var minutesSpan = tag.AsSpan(0, colon);
+        var rest = tag.AsSpan(colon + 1);
+
+        var secondSep = -1;
+        for (var i = 0; i < rest.Length; i++)
+        {
+            var c = rest[i];
+            if (c == '.' || c == ':')
+            {
+                secondSep = i;
+                break;
+            }
+        }
+
+        var secondsSpan = secondSep >= 0 ? rest.Slice(0, secondSep) : rest;
+        var fractionSpan = secondSep >= 0 ? rest.Slice(secondSep + 1) : ReadOnlySpan<char>.Empty;
+
+        if (!IsDigits(minutesSpan) || !IsDigits(secondsSpan))
+        {
+            return false;
+        }
+
+        if (fractionSpan.Length > 0 && (!IsDigits(fractionSpan) || fractionSpan.Length > 3))
+        {
+            return false;
+        }
+
+        if (!int.TryParse(minutesSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes) ||
+            !int.TryParse(secondsSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+        {
+            return false;
+        }
+
+        var milliseconds = 0;
+        if (fractionSpan.Length > 0)
+        {
+            if (!int.TryParse(fractionSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var fraction))
+            {
+                return false;
+            }
+
+            milliseconds = fractionSpan.Length switch
+            {
+                1 => fraction * 100,
+                2 => fraction * 10,
+                _ => fraction,
+            };
+        }
+
+        timestamp = TimeSpan.FromMinutes(minutes) + TimeSpan.FromSeconds(seconds) + TimeSpan.FromMilliseconds(milliseconds);
+        return true;
+    }
+
+    private static bool IsDigits(ReadOnlySpan<char> span)
+    {
+        if (span.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < span.Length; i++)
+        {
+            if (span[i] < '0' || span[i] > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var collapsed = WhitespaceRegex.Replace(value, " ");
+        return collapsed.Trim();
+    }
+
+    private static string CleanAlbum(string album) => StripTitleNoise(album);
+
+    /// <summary>Removes common suffix decorations that break exact LRCLIB matches.</summary>
+    private static string StripTitleNoise(string title)
+    {
+        if (string.IsNullOrEmpty(title))
+        {
+            return string.Empty;
+        }
+
+        var value = title;
+
+        // " - Remastered 2011", " - 2015 Remaster", " - Radio Edit", " - Acoustic", etc.
+        value = DashSuffixRegex.Replace(value, string.Empty);
+
+        // Parenthesised decorations: (feat. ...), (ft. ...), (with ...), (Remastered...), (Live...), (Official Video), etc.
+        value = ParenthesizedNoiseRegex.Replace(value, string.Empty);
+
+        // Trailing "[Remastered]" style suffixes.
+        value = BracketNoiseRegex.Replace(value, string.Empty);
+
+        return Normalize(value);
+    }
+
+    /// <summary>Removes featured-artist decorations from the artist field.</summary>
+    private static string StripArtistNoise(string artist)
+    {
+        if (string.IsNullOrEmpty(artist))
+        {
+            return string.Empty;
+        }
+
+        var value = FeatureSplitRegex.Replace(artist, string.Empty);
+        value = ParenthesizedNoiseRegex.Replace(value, string.Empty);
+        return Normalize(value);
+    }
+
+    private static string BuildTrackKey(string artist, string title, string album, int durationSeconds)
+    {
+        var normalizedTitle = title.ToUpperInvariant();
+        var normalizedArtist = artist.ToUpperInvariant();
+        var normalizedAlbum = album.ToUpperInvariant();
+        var raw = string.Concat(normalizedArtist, "\u001F", normalizedTitle, "\u001F", normalizedAlbum, "\u001F", durationSeconds.ToString(CultureInfo.InvariantCulture));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexString(hash);
+    }
+
+    private string GetCachePath(string trackKey) => Path.Combine(_cacheDir, trackKey + ".json");
+
+    private LyricsResult? TryReadDiskCache(string trackKey)
+    {
+        if (!_writeDiskCache)
+        {
+            return null;
+        }
+
+        try
+        {
+            var path = GetCachePath(trackKey);
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            var json = File.ReadAllText(path, Encoding.UTF8);
+            var envelope = JsonSerializer.Deserialize<CacheEnvelope>(json, JsonOptions);
+            if (envelope?.Lines is null || envelope.Lines.Count == 0)
+            {
+                return null;
+            }
+
+            var lines = new List<LyricLine>(envelope.Lines.Count);
+            foreach (var item in envelope.Lines)
+            {
+                if (item is null || string.IsNullOrEmpty(item.Text))
+                {
+                    continue;
+                }
+
+                lines.Add(new LyricLine(TimeSpan.FromMilliseconds(item.TimeMs), item.Text));
+            }
+
+            if (lines.Count == 0)
+            {
+                return null;
+            }
+
+            return new LyricsResult
+            {
+                Lines = lines,
+                PlainLyrics = envelope.PlainLyrics,
+                FromCache = true,
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Creates a shallow copy of a cached positive result flagged as served from cache.</summary>
+    private static LyricsResult AsCacheHit(LyricsResult cached) => new()
+    {
+        Lines = cached.Lines,
+        PlainLyrics = cached.PlainLyrics,
+        FromCache = true,
+    };
+
+    private void WriteDiskCache(string trackKey, LyricsResult result)
+    {
+        try
+        {
+            Directory.CreateDirectory(_cacheDir);
+            var path = GetCachePath(trackKey);
+
+            var envelope = new CacheEnvelope
+            {
+                Artist = string.Empty,
+                Title = string.Empty,
+                PlainLyrics = result.PlainLyrics,
+                Lines = new List<CachedLine>(result.Lines.Count),
+            };
+
+            foreach (var line in result.Lines)
+            {
+                envelope.Lines.Add(new CachedLine
+                {
+                    TimeMs = (long)line.Timestamp.TotalMilliseconds,
+                    Text = line.Text,
+                });
+            }
+
+            // Write atomically so a crash mid-write never leaves a corrupt cache entry behind.
+            var tempPath = path + ".tmp";
+            var json = JsonSerializer.Serialize(envelope, JsonOptions);
+            File.WriteAllText(tempPath, json, Encoding.UTF8);
+#if NET5_0_OR_GREATER
+            File.Move(tempPath, path, overwrite: true);
+#else
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+
+            File.Move(tempPath, path);
+#endif
+        }
+        catch
+        {
+            // Cache writes are best-effort only.
+        }
+    }
+
+    private static readonly LyricsResult EmptyResult = new();
+
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
+    private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex DashSuffixRegex = new(
+        @"\s+-\s+(?:remaster(?:ed)?(?:\s*\d{4})?|radio\s+edit|album\s+version|single\s+version|acoustic.*|live.*|instrumental.*|explicit.*|mono|stereo|deluxe.*|bonus.*|extended.*|\d{4}\s+remaster.*)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex ParenthesizedNoiseRegex = new(
+        @"\s*[\(\[](?:feat\.?|ft\.?|featuring|with\s|remaster(?:ed)?|live|official(?:\s+(?:video|audio|music\s+video))?|lyric\s+video|audio|explicit|clean|radio\s+edit|acoustic|instrumental|demo|mono|stereo|bonus\s+track|deluxe|from\s+.*)[^\)\]]*[\)\]]",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex BracketNoiseRegex = new(
+        @"\s*\[[^\]]*(?:remaster|live|official|audio|video|acoustic|instrumental)[^\]]*\]",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex FeatureSplitRegex = new(
+        @"\s*(?:,|&|/|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\sx\s).*$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    private sealed class LrcItem
+    {
+        [JsonPropertyName("trackName")]
+        public string? TrackName { get; set; }
+
+        [JsonPropertyName("artistName")]
+        public string? ArtistName { get; set; }
+
+        [JsonPropertyName("albumName")]
+        public string? AlbumName { get; set; }
+
+        [JsonPropertyName("duration")]
+        public double? Duration { get; set; }
+
+        [JsonPropertyName("syncedLyrics")]
+        public string? SyncedLyrics { get; set; }
+
+        [JsonPropertyName("plainLyrics")]
+        public string? PlainLyrics { get; set; }
+    }
+
+    private sealed class CacheEnvelope
+    {
+        [JsonPropertyName("artist")]
+        public string? Artist { get; set; }
+
+        [JsonPropertyName("title")]
+        public string? Title { get; set; }
+
+        [JsonPropertyName("plainLyrics")]
+        public string? PlainLyrics { get; set; }
+
+        [JsonPropertyName("lines")]
+        public List<CachedLine>? Lines { get; set; }
+    }
+
+    private sealed class CachedLine
+    {
+        [JsonPropertyName("t")]
+        public long TimeMs { get; set; }
+
+        [JsonPropertyName("x")]
+        public string? Text { get; set; }
+    }
+}

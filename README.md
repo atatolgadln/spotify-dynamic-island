@@ -12,7 +12,6 @@
 
 <br />
 
-<!-- Drag & drop a 10-second MP4/GIF screen recording into a GitHub issue comment and paste the URL below -->
 <!-- <video src="YOUR_DEMO_VIDEO_URL" controls autoplay loop muted width="720"></video> -->
 
 </div>

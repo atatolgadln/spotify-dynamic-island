@@ -168,15 +168,44 @@ public sealed class MediaService : IDisposable
             return null;
         }
 
-        var spotifySession = sessions.FirstOrDefault(
-            s => s.SourceAppUserModelId?.Contains("spotify", StringComparison.OrdinalIgnoreCase) == true);
+        static bool IsSpotify(GlobalSystemMediaTransportControlsSession s) =>
+            s.SourceAppUserModelId?.Contains("spotify", StringComparison.OrdinalIgnoreCase) == true;
+
+        static bool IsPlaying(GlobalSystemMediaTransportControlsSession s)
+        {
+            try
+            {
+                return s.GetPlaybackInfo()?.PlaybackStatus ==
+                       GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         if (SpotifyOnly)
         {
-            return spotifySession;
+            return sessions.FirstOrDefault(s => IsSpotify(s) && IsPlaying(s))
+                ?? sessions.FirstOrDefault(IsSpotify);
         }
 
-        return spotifySession ?? sessions[0];
+        // All-media mode: prefer the current session if playing, then ANY playing session
+        // (e.g. Disney+/YouTube in browser even if Spotify is paused in the background),
+        // then Windows' current session, then Spotify, then first available.
+        var current = manager.GetCurrentSession();
+        if (current is not null && IsPlaying(current))
+        {
+            return current;
+        }
+
+        var anyPlaying = sessions.FirstOrDefault(IsPlaying);
+        if (anyPlaying is not null)
+        {
+            return anyPlaying;
+        }
+
+        return current ?? sessions.FirstOrDefault(IsSpotify) ?? sessions[0];
     }
 
     private void OnMediaPropertiesChanged(
@@ -190,6 +219,13 @@ public sealed class MediaService : IDisposable
         GlobalSystemMediaTransportControlsSession sender,
         PlaybackInfoChangedEventArgs args)
     {
+        // If current session paused while All-Media mode is active, switch to any other playing session.
+        if (!SpotifyOnly && sender.GetPlaybackInfo()?.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+        {
+            RefreshActiveSession();
+            return;
+        }
+
         _ = PushCurrentTrackAsync();
     }
 

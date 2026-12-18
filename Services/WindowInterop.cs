@@ -50,6 +50,84 @@ public static class WindowInterop
         SetWindowLongPtr(hWnd, GWL_EXSTYLE, exStyle);
     }
 
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private static readonly nint HWND_TOPMOST = new(-1);
+
+    /// <summary>
+    /// Moves the window directly in physical screen pixels to the horizontal top-center
+    /// of the selected monitor using SetWindowPos, avoiding WPF per-monitor DPI drift.
+    /// </summary>
+    public static bool PositionWindowTopCenter(Window window, int monitorIndex, double logicalWidthDip)
+    {
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        if (screens.Length == 0)
+        {
+            return false;
+        }
+
+        int index = System.Math.Clamp(monitorIndex, 0, screens.Length - 1);
+        var screen = screens[index];
+        var workArea = screen.WorkingArea;
+
+        nint hWnd = new WindowInteropHelper(window).Handle;
+        if (hWnd == 0)
+        {
+            return false;
+        }
+
+        double scaleX = GetMonitorDpiScaleX(screen, window);
+        int windowWidthPx = (int)System.Math.Round(logicalWidthDip * scaleX);
+        int xPx = workArea.Left + (workArea.Width - windowWidthPx) / 2;
+        int yPx = workArea.Top;
+
+        return SetWindowPos(hWnd, HWND_TOPMOST, xPx, yPx, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    private static double GetMonitorDpiScaleX(System.Windows.Forms.Screen screen, Window window)
+    {
+        try
+        {
+            var pt = new POINT { X = screen.WorkingArea.Left + 1, Y = screen.WorkingArea.Top + 1 };
+            nint hMonitor = MonitorFromPoint(pt, 2 /* MONITOR_DEFAULTTONEAREST */);
+            if (hMonitor != 0 && GetDpiForMonitor(hMonitor, 0 /* MDT_EFFECTIVE_DPI */, out uint dpiX, out _) == 0 && dpiX > 0)
+            {
+                return dpiX / 96.0;
+            }
+        }
+        catch
+        {
+            // Fall back to WPF DPI below.
+        }
+
+        if (window is not null)
+        {
+            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+            if (dpi.DpiScaleX > 0)
+            {
+                return dpi.DpiScaleX;
+            }
+        }
+
+        return 1.0;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [System.Runtime.InteropServices.DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
     public static Rect GetMonitorWorkArea(int monitorIndex, Window window)
     {
         using var screen = new ScreenInfo(monitorIndex);

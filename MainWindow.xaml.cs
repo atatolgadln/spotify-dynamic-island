@@ -396,6 +396,11 @@ namespace SpotifyDynamicIsland
 
             try
             {
+                if (WindowInterop.PositionWindowTopCenter(this, _settings.MonitorIndex, CanvasWidth))
+                {
+                    return;
+                }
+
                 Rect workArea = WindowInterop.GetMonitorWorkArea(_settings.MonitorIndex, this);
                 if (workArea.IsEmpty || workArea.Width <= 0 || workArea.Height <= 0)
                 {

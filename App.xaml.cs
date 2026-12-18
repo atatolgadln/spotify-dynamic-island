@@ -54,6 +54,7 @@ namespace SpotifyDynamicIsland
                 _settingsService = new SettingsService();
                 _settings = _settingsService.Load();
                 _mediaService = new MediaService();
+                _mediaService.SetSpotifyOnly(_settings.SpotifyOnly);
                 _lyricsService = new LyricsService();
 
                 _mainWindow = new MainWindow(_mediaService, _lyricsService, _settingsService);

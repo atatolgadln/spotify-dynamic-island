@@ -98,8 +98,7 @@ namespace SpotifyDynamicIsland
 
         private Color _accentColor = SpotifyGreen;
 
-        private double _eqLastTickTime;
-        private bool _eqClockRunning;
+
 
         private sealed class AnimatableFace
         {
@@ -369,9 +368,7 @@ namespace SpotifyDynamicIsland
                 CurrentLyricB.BeginAnimation(OpacityProperty, null);
                 CollapsedTextA.BeginAnimation(OpacityProperty, null);
                 CollapsedTextB.BeginAnimation(OpacityProperty, null);
-                EqScale1.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                EqScale2.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                EqScale3.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                MiniWave.IsPlaying = false;
             }
             catch
             {
@@ -579,11 +576,6 @@ namespace SpotifyDynamicIsland
                 _ = FetchLyricsAsync(artist, title, album, duration, requestedKey, cts);
             }
 
-            // Keep the rotation phase deterministic across pause / play toggles.
-            if (previous is not null && _eqClockRunning && track?.IsPlaying != true)
-            {
-                _eqClockRunning = false;
-            }
         }
 
         private async Task FetchLyricsAsync(
@@ -936,31 +928,8 @@ namespace SpotifyDynamicIsland
 
         private void ApplyEqualizerColors()
         {
-            SolidColorBrush active = CreateFrozenBrush(_accentColor);
-            SolidColorBrush inactive = CreateFrozenBrush(Blend(_accentColor, InactiveGreen, 0.55));
-
-            EqBar1.Background = active;
-            EqBar2.Background = active;
-            EqBar3.Background = active;
-
-            if (_track?.IsPlaying != true)
-            {
-                EqBar1.Opacity = 0.75;
-                EqBar2.Opacity = 0.75;
-                EqBar3.Opacity = 0.75;
-
-                // When paused, the bars are a calm, static "equalizer" glyph.
-                if (EqBar1.Background is SolidColorBrush b1)
-                {
-                    EqBar1.Background = b1;
-                }
-            }
-            else
-            {
-                EqBar1.Opacity = 0.95;
-                EqBar2.Opacity = 0.95;
-                EqBar3.Opacity = 0.95;
-            }
+            MiniWave.AccentBrush = CreateFrozenBrush(_accentColor);
+            MiniWave.Opacity = _track?.IsPlaying == true ? 0.98 : 0.72;
         }
 
         // =====================================================================
@@ -1001,7 +970,7 @@ namespace SpotifyDynamicIsland
         private double GetTargetCollapsedWidth(string text)
         {
             double textWidth = MeasureCollapsedTextWidth(text);
-            return Math.Clamp(Math.Ceiling(textWidth) + 70.0, CollapsedMinWidth, CollapsedMaxWidth);
+            return Math.Clamp(Math.Ceiling(textWidth) + 80.0, CollapsedMinWidth, CollapsedMaxWidth);
         }
 
         private double GetTargetExpandedHeight()
@@ -1137,6 +1106,7 @@ namespace SpotifyDynamicIsland
 
             _isExpanded = true;
             UpdateSeekBarPlayingState();
+            ApplyEqualizerVisual(false); // Stop mini wave while expanded
 
             UpdateClipRegions();
             ApplyExpandedChrome();
@@ -1171,6 +1141,7 @@ namespace SpotifyDynamicIsland
 
             _isExpanded = false;
             UpdateSeekBarPlayingState();
+            ApplyEqualizerVisual(_track?.IsPlaying == true); // Resume mini wave when collapsed
 
             CollapsedLayer.Visibility = Visibility.Visible;
             CollapsedArtFrame.Visibility = Visibility.Visible;
@@ -1375,7 +1346,6 @@ namespace SpotifyDynamicIsland
 
                 if (!_playbackTimer.IsEnabled)
                 {
-                    _eqLastTickTime = Environment.TickCount64;
                     _playbackTimer.Start();
                 }
             }
@@ -1385,8 +1355,6 @@ namespace SpotifyDynamicIsland
                 {
                     _playbackTimer.Stop();
                 }
-
-                _eqClockRunning = false;
             }
         }
 
@@ -1405,8 +1373,6 @@ namespace SpotifyDynamicIsland
                 _playbackTimer.Tick -= OnPlaybackTick;
                 _playbackTimer = null;
             }
-
-            _eqClockRunning = false;
         }
 
         private void OnPlaybackTick(object? sender, EventArgs e)
@@ -1427,7 +1393,6 @@ namespace SpotifyDynamicIsland
             UpdateLyricLines(force: false);
             UpdateCollapsedLabel(animate: true);
             UpdatePlayPauseGlyph();
-            StepEqualizer();
         }
 
         // =====================================================================
@@ -1715,59 +1680,7 @@ namespace SpotifyDynamicIsland
 
         private void ApplyEqualizerVisual(bool playing)
         {
-            if (!playing)
-            {
-                // Stop any animation clocks; freeze on a calm, static equalizer glyph.
-                StopEqualizerAnimations();
-                EqScale1.ScaleY = 0.45;
-                EqScale2.ScaleY = 0.85;
-                EqScale3.ScaleY = 0.60;
-                _eqClockRunning = false;
-                return;
-            }
-
-            if (_eqClockRunning)
-            {
-                return;
-            }
-
-            _eqLastTickTime = Environment.TickCount64;
-            _eqClockRunning = true;
-
-            // Smooth 60/120fps GPU-composited sine animations with staggered periods.
-            AnimateEqualizerBar(EqScale1, 0.28, 1.00, 380, 0);
-            AnimateEqualizerBar(EqScale2, 0.35, 1.00, 300, 120);
-            AnimateEqualizerBar(EqScale3, 0.25, 0.95, 440, 210);
-        }
-
-        private static void AnimateEqualizerBar(ScaleTransform scale, double min, double max, int durationMs, int beginOffsetMs)
-        {
-            var animation = new DoubleAnimation
-            {
-                From = min,
-                To = max,
-                Duration = TimeSpan.FromMilliseconds(durationMs),
-                BeginTime = TimeSpan.FromMilliseconds(beginOffsetMs),
-                AutoReverse = true,
-                RepeatBehavior = RepeatBehavior.Forever,
-                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-            };
-
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
-        }
-
-        private void StopEqualizerAnimations()
-        {
-            EqScale1.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            EqScale2.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            EqScale3.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-        }
-
-        private void StepEqualizer()
-        {
-            // Kept as a hook for possible tick-synced updates; keyframe animations run
-            // on the compositor thread without per-tick managed work.
-            _ = Environment.TickCount64 - _eqLastTickTime;
+            MiniWave.IsPlaying = playing && !_isExpanded && (!_isDockedHidden || _isPeeking);
         }
 
         // =====================================================================

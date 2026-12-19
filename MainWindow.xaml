@@ -40,6 +40,7 @@
                 MouseEnter="OnPillMouseEnter"
                 MouseLeave="OnPillMouseLeave"
                 MouseLeftButtonUp="OnPillMouseLeftButtonUp"
+                PreviewMouseWheel="OnPillPreviewMouseWheel"
                 SnapsToDevicePixels="True">
             <Border.RenderTransform>
                 <TranslateTransform x:Name="PillSlideTransform" Y="0" />
@@ -84,6 +85,9 @@
 
                     <!-- COLLAPSED LAYOUT: One UI Now Bar compact pill -->
                     <Grid x:Name="CollapsedLayer" Height="30" HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="6,0,9,0" Opacity="1" IsHitTestVisible="False">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="CollapsedSwitchTranslate" Y="0" />
+                        </Grid.RenderTransform>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
@@ -125,11 +129,20 @@
                                        Text="" />
                         </Grid>
 
-                        <!-- Mini audio-reactive liquid glass wave equalizer: animated ONLY while IsPlaying &amp; collapsed -->
-                        <controls:MiniWaveEqualizer x:Name="MiniWave"
-                                                    Grid.Column="2"
-                                                    Width="24" Height="14"
-                                                    HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <!-- Right side: compact multi-session dot stack + mini wave equalizer -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <StackPanel x:Name="CollapsedSessionDots"
+                                        Orientation="Vertical"
+                                        VerticalAlignment="Center"
+                                        HorizontalAlignment="Center"
+                                        Margin="0,0,5,0"
+                                        Visibility="Collapsed" />
+
+                            <!-- Mini audio-reactive liquid glass wave equalizer: animated ONLY while IsPlaying &amp; collapsed -->
+                            <controls:MiniWaveEqualizer x:Name="MiniWave"
+                                                        Width="24" Height="14"
+                                                        HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Grid>
 
                     <!-- EXPANDED LAYOUT: Samsung One UI Now Bar Media Card (396 x 178 / 152 compact) -->
@@ -142,13 +155,48 @@
                             <RowDefinition Height="56" />
                         </Grid.RowDefinitions>
 
-                        <!-- Row 0: Source label on left, Lyrics toggle + Hide button on right -->
+                        <!-- Row 0: Source label on left, One UI Now Bar session switcher centered, Lyrics toggle + Hide button on right -->
                         <Grid Grid.Row="0" Margin="18,10,14,0">
-                            <TextBlock Text="Spotify"
+                            <TextBlock x:Name="SourceAppLabel"
+                                       Text="Spotify"
+                                       MaxWidth="110"
+                                       TextTrimming="CharacterEllipsis"
                                        FontFamily="{StaticResource UiFontFamily}"
                                        FontSize="11" FontWeight="Medium"
                                        Foreground="#B8FFFFFF"
                                        VerticalAlignment="Center" HorizontalAlignment="Left" />
+
+                            <!-- One UI Now Bar session switcher (visible only when 2+ media sessions exist) -->
+                            <StackPanel x:Name="SessionSwitcherBar"
+                                        Orientation="Horizontal"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Visibility="Collapsed">
+                                <Button x:Name="PrevSessionButton"
+                                        Width="20" Height="20"
+                                        Style="{StaticResource IconButtonStyle}"
+                                        Foreground="#B8FFFFFF"
+                                        ToolTip="Önceki medya kaynağı (kaydır)"
+                                        Click="OnPrevSessionClick">
+                                    <Path Style="{StaticResource GlyphPathStyle}" Width="5" Height="8"
+                                          Data="M 5,0 L 3.9,0 L 0,4 L 3.9,8 L 5,8 L 1.1,4 Z" />
+                                </Button>
+
+                                <StackPanel x:Name="SessionDotsHost"
+                                            Orientation="Horizontal"
+                                            VerticalAlignment="Center"
+                                            Margin="3,0" />
+
+                                <Button x:Name="NextSessionButton"
+                                        Width="20" Height="20"
+                                        Style="{StaticResource IconButtonStyle}"
+                                        Foreground="#B8FFFFFF"
+                                        ToolTip="Sonraki medya kaynağı (kaydır)"
+                                        Click="OnNextSessionClick">
+                                    <Path Style="{StaticResource GlyphPathStyle}" Width="5" Height="8"
+                                          Data="M 0,0 L 1.1,0 L 5,4 L 1.1,8 L 0,8 L 3.9,4 Z" />
+                                </Button>
+                            </StackPanel>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <ToggleButton x:Name="LyricsToggle"
@@ -172,157 +220,174 @@
                             </StackPanel>
                         </Grid>
 
-                        <!-- Row 1: One UI centered Album Art + Title • Artist -->
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="18,0,18,0" MaxWidth="360">
-                            <Border x:Name="ExpandedArtFrame" Width="20" Height="20" CornerRadius="5"
-                                    Background="#272A31" VerticalAlignment="Center" Margin="0,0,7,0">
-                                <Border.Clip>
-                                    <RectangleGeometry x:Name="ExpandedArtClip" Rect="0,0,20,20" RadiusX="5" RadiusY="5" />
-                                </Border.Clip>
-                                <Grid>
-                                    <Image x:Name="ExpandedArt" Stretch="UniformToFill" />
-                                    <Path x:Name="ExpandedArtPlaceholder"
-                                          Data="M 16,0 A 16,16 0 1 0 16,32 A 16,16 0 1 0 16,0 Z M 11,9 L 23,7 L 23,20 A 3.6,3.6 0 1 1 20,16.5 L 20,11.5 L 13,12.7 L 13,22 A 3.6,3.6 0 1 1 11,18.7 L 11,9 Z"
-                                          Fill="#7A7A88" Width="11" Height="11" Stretch="Uniform"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Grid>
-                            </Border>
-
-                            <TextBlock x:Name="ExpandedTitle"
-                                       FontFamily="{StaticResource UiFontFamily}"
-                                       FontSize="13.5" FontWeight="SemiBold"
-                                       Foreground="#FFFFFF"
-                                       MaxWidth="205"
-                                       TextTrimming="CharacterEllipsis"
-                                       VerticalAlignment="Center"
-                                       Text="Spotify bekleniyor..." />
-                            <TextBlock Text="  •  "
-                                       FontFamily="{StaticResource UiFontFamily}"
-                                       FontSize="12" Foreground="#88FFFFFF"
-                                       VerticalAlignment="Center" />
-                            <TextBlock x:Name="ExpandedArtist"
-                                       FontFamily="{StaticResource UiFontFamily}"
-                                       FontSize="13" FontWeight="Normal"
-                                       Foreground="#D4FFFFFF"
-                                       MaxWidth="130"
-                                       TextTrimming="CharacterEllipsis"
-                                       VerticalAlignment="Center"
-                                       Text="" />
-                        </StackPanel>
-
-                        <!-- Row 2: Synced lyric (wraps cleanly to 2 lines so long lyrics never truncate) -->
-                        <Grid x:Name="LyricsArea" Grid.Row="2" Margin="18,2,18,0" Height="36" VerticalAlignment="Center" ClipToBounds="True" Visibility="Collapsed">
-                            <TextBlock x:Name="CurrentLyricA"
-                                       FontFamily="{StaticResource UiFontFamily}"
-                                       FontSize="12.2" FontWeight="SemiBold"
-                                       LineHeight="17" LineStackingStrategy="BlockLineHeight"
-                                       Foreground="#F2FFFFFF"
-                                       TextWrapping="Wrap" TextAlignment="Center"
-                                       VerticalAlignment="Center" HorizontalAlignment="Stretch"
-                                       Text="">
-                                <TextBlock.Effect>
-                                    <DropShadowEffect ShadowDepth="1" BlurRadius="4" Opacity="0.7" Color="#000000" />
-                                </TextBlock.Effect>
-                            </TextBlock>
-                            <TextBlock x:Name="CurrentLyricB"
-                                       FontFamily="{StaticResource UiFontFamily}"
-                                       FontSize="12.2" FontWeight="SemiBold"
-                                       LineHeight="17" LineStackingStrategy="BlockLineHeight"
-                                       Foreground="#F2FFFFFF"
-                                       TextWrapping="Wrap" TextAlignment="Center"
-                                       VerticalAlignment="Center" HorizontalAlignment="Stretch"
-                                       Opacity="0" Text="">
-                                <TextBlock.Effect>
-                                    <DropShadowEffect ShadowDepth="1" BlurRadius="4" Opacity="0.7" Color="#000000" />
-                                </TextBlock.Effect>
-                            </TextBlock>
-                        </Grid>
-
-                        <!-- Row 3: One UI Seek Bar + Left/Right Timestamps below -->
-                        <Grid Grid.Row="3" Margin="20,4,20,0" VerticalAlignment="Center">
+                        <!-- Rows 1-4 wrapped so session switches slide/scale/fade media content underneath the anchored header -->
+                        <Grid x:Name="ExpandedSwitchContainer" Grid.Row="1" Grid.RowSpan="4"
+                              RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="ExpandedSwitchScale" ScaleX="1" ScaleY="1" />
+                                    <TranslateTransform x:Name="ExpandedSwitchTranslate" X="0" Y="0" />
+                                </TransformGroup>
+                            </Grid.RenderTransform>
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="16" />
-                                <RowDefinition Height="14" />
+                                <RowDefinition Height="28" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="34" />
+                                <RowDefinition Height="56" />
                             </Grid.RowDefinitions>
 
-                            <controls:WavySeekBar x:Name="SeekBar" Grid.Row="0" Height="16" VerticalAlignment="Center" />
+                            <!-- Row 1: One UI centered Album Art + Title • Artist -->
+                            <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="18,0,18,0" MaxWidth="360">
+                                <Border x:Name="ExpandedArtFrame" Width="20" Height="20" CornerRadius="5"
+                                        Background="#272A31" VerticalAlignment="Center" Margin="0,0,7,0">
+                                    <Border.Clip>
+                                        <RectangleGeometry x:Name="ExpandedArtClip" Rect="0,0,20,20" RadiusX="5" RadiusY="5" />
+                                    </Border.Clip>
+                                    <Grid>
+                                        <Image x:Name="ExpandedArt" Stretch="UniformToFill" />
+                                        <Path x:Name="ExpandedArtPlaceholder"
+                                              Data="M 16,0 A 16,16 0 1 0 16,32 A 16,16 0 1 0 16,0 Z M 11,9 L 23,7 L 23,20 A 3.6,3.6 0 1 1 20,16.5 L 20,11.5 L 13,12.7 L 13,22 A 3.6,3.6 0 1 1 11,18.7 L 11,9 Z"
+                                              Fill="#7A7A88" Width="11" Height="11" Stretch="Uniform"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Border>
 
-                            <Grid Grid.Row="1">
-                                <TextBlock x:Name="ElapsedLabel"
+                                <TextBlock x:Name="ExpandedTitle"
                                            FontFamily="{StaticResource UiFontFamily}"
-                                           FontSize="10.5" Foreground="#B8FFFFFF"
-                                           HorizontalAlignment="Left"
-                                           Text="0:00" />
-                                <TextBlock x:Name="DurationLabel"
+                                           FontSize="13.5" FontWeight="SemiBold"
+                                           Foreground="#FFFFFF"
+                                           MaxWidth="205"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"
+                                           Text="Spotify bekleniyor..." />
+                                <TextBlock Text="  •  "
                                            FontFamily="{StaticResource UiFontFamily}"
-                                           FontSize="10.5" Foreground="#B8FFFFFF"
-                                           HorizontalAlignment="Right"
-                                           Text="0:00" />
+                                           FontSize="12" Foreground="#88FFFFFF"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="ExpandedArtist"
+                                           FontFamily="{StaticResource UiFontFamily}"
+                                           FontSize="13" FontWeight="Normal"
+                                           Foreground="#D4FFFFFF"
+                                           MaxWidth="130"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"
+                                           Text="" />
+                            </StackPanel>
+
+                            <!-- Row 2: Synced lyric (wraps cleanly to 2 lines so long lyrics never truncate) -->
+                            <Grid x:Name="LyricsArea" Grid.Row="1" Margin="18,2,18,0" Height="36" VerticalAlignment="Center" ClipToBounds="True" Visibility="Collapsed">
+                                <TextBlock x:Name="CurrentLyricA"
+                                           FontFamily="{StaticResource UiFontFamily}"
+                                           FontSize="12.2" FontWeight="SemiBold"
+                                           LineHeight="17" LineStackingStrategy="BlockLineHeight"
+                                           Foreground="#F2FFFFFF"
+                                           TextWrapping="Wrap" TextAlignment="Center"
+                                           VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                                           Text="">
+                                    <TextBlock.Effect>
+                                        <DropShadowEffect ShadowDepth="1" BlurRadius="4" Opacity="0.7" Color="#000000" />
+                                    </TextBlock.Effect>
+                                </TextBlock>
+                                <TextBlock x:Name="CurrentLyricB"
+                                           FontFamily="{StaticResource UiFontFamily}"
+                                           FontSize="12.2" FontWeight="SemiBold"
+                                           LineHeight="17" LineStackingStrategy="BlockLineHeight"
+                                           Foreground="#F2FFFFFF"
+                                           TextWrapping="Wrap" TextAlignment="Center"
+                                           VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                                           Opacity="0" Text="">
+                                    <TextBlock.Effect>
+                                        <DropShadowEffect ShadowDepth="1" BlurRadius="4" Opacity="0.7" Color="#000000" />
+                                    </TextBlock.Effect>
+                                </TextBlock>
                             </Grid>
-                        </Grid>
 
-                        <!-- Row 4: One UI Centered 5-Button Transport Controls -->
-                        <Grid Grid.Row="4" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="44" />
-                                <ColumnDefinition Width="48" />
-                                <ColumnDefinition Width="64" />
-                                <ColumnDefinition Width="48" />
-                                <ColumnDefinition Width="44" />
-                            </Grid.ColumnDefinitions>
+                            <!-- Row 3: One UI Seek Bar + Left/Right Timestamps below -->
+                            <Grid Grid.Row="2" Margin="20,4,20,0" VerticalAlignment="Center">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="16" />
+                                    <RowDefinition Height="14" />
+                                </Grid.RowDefinitions>
 
-                            <Button x:Name="ShuffleButton" Grid.Column="0"
-                                    Width="36" Height="36"
-                                    Style="{StaticResource IconButtonStyle}"
-                                    Foreground="#80FFFFFF"
-                                    ToolTip="Karıştır (Shuffle)"
-                                    Click="OnShuffleClick">
-                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                                    <TextBlock x:Name="ShuffleGlyph"
-                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                               FontSize="14" Text="&#xE8B1;"
-                                               HorizontalAlignment="Center" />
-                                    <Ellipse x:Name="ShuffleDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
-                                             Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                                <controls:WavySeekBar x:Name="SeekBar" Grid.Row="0" Height="16" VerticalAlignment="Center" />
 
-                            <Button x:Name="PrevButton" Grid.Column="1"
-                                    Width="40" Height="40"
-                                    Style="{StaticResource IconButtonStyle}"
-                                    Click="OnPreviousClick">
-                                <Path Style="{StaticResource GlyphPathStyle}" Width="16" Height="13"
-                                      Data="M 0,0 L 2.2,0 L 2.2,13 L 0,13 Z M 3.5,6.5 L 15,0 L 15,13 Z" />
-                            </Button>
+                                <Grid Grid.Row="1">
+                                    <TextBlock x:Name="ElapsedLabel"
+                                               FontFamily="{StaticResource UiFontFamily}"
+                                               FontSize="10.5" Foreground="#B8FFFFFF"
+                                               HorizontalAlignment="Left"
+                                               Text="0:00" />
+                                    <TextBlock x:Name="DurationLabel"
+                                               FontFamily="{StaticResource UiFontFamily}"
+                                               FontSize="10.5" Foreground="#B8FFFFFF"
+                                               HorizontalAlignment="Right"
+                                               Text="0:00" />
+                                </Grid>
+                            </Grid>
 
-                            <Button x:Name="PlayPauseButton" Grid.Column="2"
-                                    Style="{StaticResource PlayPauseButtonStyle}"
-                                    Tag="False"
-                                    Click="OnPlayPauseClick" />
+                            <!-- Row 4: One UI Centered 5-Button Transport Controls -->
+                            <Grid Grid.Row="3" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="44" />
+                                    <ColumnDefinition Width="48" />
+                                    <ColumnDefinition Width="64" />
+                                    <ColumnDefinition Width="48" />
+                                    <ColumnDefinition Width="44" />
+                                </Grid.ColumnDefinitions>
 
-                            <Button x:Name="NextButton" Grid.Column="3"
-                                    Width="40" Height="40"
-                                    Style="{StaticResource IconButtonStyle}"
-                                    Click="OnNextClick">
-                                <Path Style="{StaticResource GlyphPathStyle}" Width="16" Height="13"
-                                      Data="M 0,0 L 11.5,6.5 L 0,13 Z M 13.8,0 L 16,0 L 16,13 L 13.8,13 Z" />
-                            </Button>
+                                <Button x:Name="ShuffleButton" Grid.Column="0"
+                                        Width="36" Height="36"
+                                        Style="{StaticResource IconButtonStyle}"
+                                        Foreground="#80FFFFFF"
+                                        ToolTip="Karıştır (Shuffle)"
+                                        Click="OnShuffleClick">
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <TextBlock x:Name="ShuffleGlyph"
+                                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                   FontSize="14" Text="&#xE8B1;"
+                                                   HorizontalAlignment="Center" />
+                                        <Ellipse x:Name="ShuffleDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
+                                                 Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
 
-                            <Button x:Name="RepeatButton" Grid.Column="4"
-                                    Width="36" Height="36"
-                                    Style="{StaticResource IconButtonStyle}"
-                                    Foreground="#80FFFFFF"
-                                    ToolTip="Tekrarla (Repeat)"
-                                    Click="OnRepeatClick">
-                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                                    <TextBlock x:Name="RepeatGlyph"
-                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                               FontSize="14" Text="&#xE8EE;"
-                                               HorizontalAlignment="Center" />
-                                    <Ellipse x:Name="RepeatDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
-                                             Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                                <Button x:Name="PrevButton" Grid.Column="1"
+                                        Width="40" Height="40"
+                                        Style="{StaticResource IconButtonStyle}"
+                                        Click="OnPreviousClick">
+                                    <Path Style="{StaticResource GlyphPathStyle}" Width="16" Height="13"
+                                          Data="M 0,0 L 2.2,0 L 2.2,13 L 0,13 Z M 3.5,6.5 L 15,0 L 15,13 Z" />
+                                </Button>
+
+                                <Button x:Name="PlayPauseButton" Grid.Column="2"
+                                        Style="{StaticResource PlayPauseButtonStyle}"
+                                        Tag="False"
+                                        Click="OnPlayPauseClick" />
+
+                                <Button x:Name="NextButton" Grid.Column="3"
+                                        Width="40" Height="40"
+                                        Style="{StaticResource IconButtonStyle}"
+                                        Click="OnNextClick">
+                                    <Path Style="{StaticResource GlyphPathStyle}" Width="16" Height="13"
+                                          Data="M 0,0 L 11.5,6.5 L 0,13 Z M 13.8,0 L 16,0 L 16,13 L 13.8,13 Z" />
+                                </Button>
+
+                                <Button x:Name="RepeatButton" Grid.Column="4"
+                                        Width="36" Height="36"
+                                        Style="{StaticResource IconButtonStyle}"
+                                        Foreground="#80FFFFFF"
+                                        ToolTip="Tekrarla (Repeat)"
+                                        Click="OnRepeatClick">
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <TextBlock x:Name="RepeatGlyph"
+                                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                   FontSize="14" Text="&#xE8EE;"
+                                                   HorizontalAlignment="Center" />
+                                        <Ellipse x:Name="RepeatDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
+                                                 Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
                         </Grid>
                     </Grid>
                 </Grid>

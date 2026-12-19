@@ -16,6 +16,9 @@ public sealed class TrackInfo
     public string Artist { get; set; } = string.Empty;
     public string Album { get; set; } = string.Empty;
     public string SourceAppId { get; set; } = string.Empty;
+    public string SourceAppName { get; set; } = "Spotify";
+    public int SessionCount { get; set; } = 1;
+    public int ActiveSessionIndex { get; set; } = 0;
     public bool IsPlaying { get; set; }
     public bool IsShuffleActive { get; set; }
     public RepeatMode RepeatMode { get; set; }
@@ -27,7 +30,7 @@ public sealed class TrackInfo
     public BitmapImage? AlbumArt { get; set; }
     public Color AccentColor { get; set; } = Color.FromRgb(29, 185, 84);
 
-    public string TrackKey => $"{Artist.Trim().ToLowerInvariant()}||{Title.Trim().ToLowerInvariant()}";
+    public string TrackKey => $"{SourceAppId.Trim().ToLowerInvariant()}||{Artist.Trim().ToLowerInvariant()}||{Title.Trim().ToLowerInvariant()}";
 
     public TimeSpan GetInterpolatedPosition()
     {

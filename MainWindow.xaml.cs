@@ -54,6 +54,18 @@ namespace SpotifyDynamicIsland
         private static readonly TimeSpan CollapsedWidthAnimDuration = TimeSpan.FromMilliseconds(180);
         private static readonly TimeSpan CollapsedTextFade = TimeSpan.FromMilliseconds(200);
         private static readonly TimeSpan LyricFadeDuration = TimeSpan.FromMilliseconds(220);
+        private static readonly TimeSpan SessionSwitchSlideDuration = TimeSpan.FromMilliseconds(240);
+        private static readonly TimeSpan SessionSwitchScaleDuration = TimeSpan.FromMilliseconds(240);
+        private static readonly TimeSpan SessionSwitchFadeDuration = TimeSpan.FromMilliseconds(200);
+        private static readonly TimeSpan SessionSwitchBackdropDuration = TimeSpan.FromMilliseconds(260);
+        private static readonly TimeSpan SessionSwitchLabelDuration = TimeSpan.FromMilliseconds(180);
+        private static readonly TimeSpan CollapsedSwitchSlideDuration = TimeSpan.FromMilliseconds(220);
+        private static readonly TimeSpan CollapsedSwitchFadeDuration = TimeSpan.FromMilliseconds(180);
+        private const double ExpandedSwitchSlideDistance = 32.0;
+        private const double CollapsedSwitchSlideDistance = 10.0;
+        private const long SessionWheelDebounceMs = 180;
+        private const double BaseCollapsedWidth = 80.0;
+        private const double MultiSessionWidthBonus = 12.0;
 
         // ---- Performance: polling timer runs ONLY while playing ---------------
         private const double TimerIntervalMs = 150;
@@ -90,6 +102,13 @@ namespace SpotifyDynamicIsland
         public bool IsDockedVisible => !_isDockedHidden;
         private bool _isDisposed;
         private bool _lyricsEnabledForView = true;
+
+        // ---- Session switching (multi-media) ---------------------------------
+        // -1 = prev/up, +1 = next/down, 0 = no explicit request (auto / same source).
+        private int _pendingSwitchDirection;
+        private long _lastSessionWheelTick = long.MinValue;
+        private int _renderedSessionCount = -1;
+        private int _renderedSessionIndex = -1;
 
         private DispatcherTimer? _expandTimer;
         private DispatcherTimer? _collapseTimer;
@@ -368,6 +387,16 @@ namespace SpotifyDynamicIsland
                 CurrentLyricB.BeginAnimation(OpacityProperty, null);
                 CollapsedTextA.BeginAnimation(OpacityProperty, null);
                 CollapsedTextB.BeginAnimation(OpacityProperty, null);
+
+                // Session-switch animations
+                ExpandedSwitchTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+                ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                ExpandedSwitchContainer.BeginAnimation(OpacityProperty, null);
+                CardBackdropArt.BeginAnimation(OpacityProperty, null);
+                SourceAppLabel.BeginAnimation(OpacityProperty, null);
+                CollapsedSwitchTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+
                 MiniWave.IsPlaying = false;
             }
             catch
@@ -486,6 +515,11 @@ namespace SpotifyDynamicIsland
             }
         }
 
+        private string GetIdleText()
+        {
+            return _settings.SpotifyOnly ? "Spotify bekleniyor..." : "Medya bekleniyor...";
+        }
+
         private void ApplyTrack(TrackInfo? track)
         {
             TrackInfo? previous = _track;
@@ -504,6 +538,31 @@ namespace SpotifyDynamicIsland
                 _trackKey = track.TrackKey;
             }
 
+            // ---- Decide whether this update is a session switch (possibly with the same track) ----
+            int requestedDirection = _pendingSwitchDirection;
+            _pendingSwitchDirection = 0;
+
+            bool sourceChanged = previous is not null && track is not null &&
+                !string.Equals(previous.SourceAppId, track.SourceAppId, StringComparison.OrdinalIgnoreCase);
+
+            // Same source but a different session slot (e.g. two browser windows): still a switch.
+            bool sessionMovedWithoutSourceChange = previous is not null && track is not null && !sourceChanged &&
+                previous.SessionCount == track.SessionCount && previous.ActiveSessionIndex != track.ActiveSessionIndex;
+
+            // A slider/dot click always requests a direction; when it lands without changing a track
+            // key (e.g. two sessions of the same app moving around) still animate it.
+            bool forcedSwitch = requestedDirection != 0 && previous is not null &&
+                (previous.SourceAppId != (track?.SourceAppId ?? string.Empty) ||
+                 previous.ActiveSessionIndex != (track?.ActiveSessionIndex ?? -1));
+
+            int switchDirection = requestedDirection;
+            bool sessionSwitched = sourceChanged || sessionMovedWithoutSourceChange || forcedSwitch;
+            if (sessionSwitched && switchDirection == 0)
+            {
+                // Automatic switches (e.g. Spotify starting over another app) animate like a forward switch.
+                switchDirection = +1;
+            }
+
             if (trackChanged || track is null)
             {
                 CancelLyricsRequest();
@@ -517,6 +576,16 @@ namespace SpotifyDynamicIsland
                 {
                     _isSeeking = false;
                 }
+            }
+            else if (sourceChanged || sessionMovedWithoutSourceChange)
+            {
+                // Same metadata, different session: lyrics belong to the other app; re-fetch for the new one.
+                CancelLyricsRequest();
+                _lyrics = new LyricsResult();
+                _lyricLines = (string.Empty, string.Empty, string.Empty);
+                _activeLyricIndex = -1;
+                _renderedLyricIndex = int.MinValue;
+                trackChanged = true;
             }
 
             // ---- Album art (same frozen BitmapImage for all slots) ----
@@ -540,7 +609,7 @@ namespace SpotifyDynamicIsland
             // ---- Text ----
             if (track is null)
             {
-                ExpandedTitle.Text = "Spotify bekleniyor...";
+                ExpandedTitle.Text = GetIdleText();
                 ExpandedArtist.Text = string.Empty;
             }
             else
@@ -548,6 +617,17 @@ namespace SpotifyDynamicIsland
                 ExpandedTitle.Text = string.IsNullOrWhiteSpace(track.Title) ? "Bilinmeyen şarkı" : track.Title;
                 ExpandedArtist.Text = track.Artist ?? string.Empty;
             }
+
+            // ---- Source label + session switcher ----
+            string sourceLabel = track is not null
+                ? (string.IsNullOrWhiteSpace(track.SourceAppName) ? MediaService.GetFriendlyAppName(track.SourceAppId) : track.SourceAppName)
+                : GetIdleText();
+            if (!string.Equals(SourceAppLabel.Text, sourceLabel, StringComparison.Ordinal))
+            {
+                SourceAppLabel.Text = sourceLabel;
+            }
+            UpdateSessionSwitcher(track);
+            UpdateCollapsedSessionDots(track);
 
             UpdatePlayPauseGlyph();
             UpdateShuffleRepeatVisuals();
@@ -561,6 +641,12 @@ namespace SpotifyDynamicIsland
             UpdatePlaybackTimer();
             ApplyEqualizerVisual(track?.IsPlaying == true);
             EvaluateAutoHideWhenPaused();
+
+            // ---- Smooth One UI Now Bar switch animation when the session changed ----
+            if (sessionSwitched && switchDirection != 0)
+            {
+                PlaySessionSwitchAnimation(switchDirection);
+            }
 
             // ---- Kick off lyrics fetch for the new track ----
             if (track is not null && trackChanged && !string.IsNullOrWhiteSpace(track.Title))
@@ -794,7 +880,7 @@ namespace SpotifyDynamicIsland
         {
             if (_track is null)
             {
-                return "Spotify bekleniyor...";
+                return GetIdleText();
             }
 
             if (_lyrics.HasSyncedLyrics && _settings.ShowLyricsInCollapsed && _lyricsEnabledForView)
@@ -815,7 +901,7 @@ namespace SpotifyDynamicIsland
             string artist = _track.Artist ?? string.Empty;
             if (title.Length == 0 && artist.Length == 0)
             {
-                return "Spotify bekleniyor...";
+                return _track.SourceAppName ?? GetIdleText();
             }
 
             if (title.Length == 0)
@@ -970,7 +1056,257 @@ namespace SpotifyDynamicIsland
         private double GetTargetCollapsedWidth(string text)
         {
             double textWidth = MeasureCollapsedTextWidth(text);
-            return Math.Clamp(Math.Ceiling(textWidth) + 80.0, CollapsedMinWidth, CollapsedMaxWidth);
+            double extra = (_track?.SessionCount ?? 0) > 1 ? MultiSessionWidthBonus : 0.0;
+            return Math.Clamp(Math.Ceiling(textWidth) + BaseCollapsedWidth + extra, CollapsedMinWidth, CollapsedMaxWidth);
+        }
+
+        // =====================================================================
+        //  Multi-media session switcher (One UI Now Bar pills + collapsed dots)
+        // =====================================================================
+
+        private static readonly SolidColorBrush ActiveSessionDotBrush = CreateFrozenBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
+        private static readonly SolidColorBrush InactiveSessionDotBrush = CreateFrozenBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF));
+        private static readonly SolidColorBrush InactiveCollapsedDotBrush = CreateFrozenBrush(Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF));
+
+        private void UpdateSessionSwitcher(TrackInfo? track)
+        {
+            int count = track?.SessionCount ?? 0;
+            int activeIndex = track?.ActiveSessionIndex ?? 0;
+
+            if (count > 1)
+            {
+                SessionSwitcherBar.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                SessionSwitcherBar.Visibility = Visibility.Collapsed;
+            }
+
+            if (count == _renderedSessionCount && activeIndex == _renderedSessionIndex)
+            {
+                return;
+            }
+
+            _renderedSessionCount = count;
+            _renderedSessionIndex = activeIndex;
+
+            SessionDotsHost.Children.Clear();
+            if (count <= 1)
+            {
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                bool isActive = i == activeIndex;
+                Border dot = new()
+                {
+                    Width = isActive ? 12 : 4,
+                    Height = 4,
+                    CornerRadius = new CornerRadius(2),
+                    Background = isActive ? ActiveSessionDotBrush : InactiveSessionDotBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, i == count - 1 ? 0 : 4, 0),
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Tag = i,
+                };
+                dot.MouseLeftButtonUp += OnSessionDotClick;
+                SessionDotsHost.Children.Add(dot);
+            }
+        }
+
+        private void UpdateCollapsedSessionDots(TrackInfo? track)
+        {
+            int count = track?.SessionCount ?? 0;
+            int activeIndex = track?.ActiveSessionIndex ?? 0;
+
+            CollapsedSessionDots.Children.Clear();
+            if (count <= 1)
+            {
+                CollapsedSessionDots.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            CollapsedSessionDots.Visibility = Visibility.Visible;
+
+            int shown = Math.Min(count, 3);
+            // Keep the active dot within the visible window when there are more than 3 sessions.
+            int start = 0;
+            if (count > shown)
+            {
+                start = Math.Clamp(activeIndex - (shown / 2), 0, count - shown);
+            }
+
+            for (int i = 0; i < shown; i++)
+            {
+                int index = start + i;
+                bool isActive = index == activeIndex;
+                CollapsedSessionDots.Children.Add(new Border
+                {
+                    Width = 3,
+                    Height = 3,
+                    CornerRadius = new CornerRadius(1.5),
+                    Background = isActive ? ActiveSessionDotBrush : InactiveCollapsedDotBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, i == 0 ? 0 : 1.5, 0, 0),
+                });
+            }
+        }
+
+        private void OnPrevSessionClick(object sender, RoutedEventArgs e)
+        {
+            RequestSessionSwitch(-1);
+            e.Handled = true;
+        }
+
+        private void OnNextSessionClick(object sender, RoutedEventArgs e)
+        {
+            RequestSessionSwitch(+1);
+            e.Handled = true;
+        }
+
+        private void OnSessionDotClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (_isDisposed || sender is not FrameworkElement element || element.Tag is not int index)
+            {
+                return;
+            }
+
+            int count = _track?.SessionCount ?? 0;
+            if (count <= 1 || index < 0 || index >= count)
+            {
+                return;
+            }
+
+            int current = _track?.ActiveSessionIndex ?? 0;
+            if (index == current)
+            {
+                e.Handled = true;
+                return;
+            }
+
+            _pendingSwitchDirection = index > current ? +1 : -1;
+            if (_mediaService.SelectSessionByIndex(index))
+            {
+                e.Handled = true;
+            }
+            else
+            {
+                _pendingSwitchDirection = 0;
+            }
+        }
+
+        private void OnPillPreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+        {
+            if (_isDisposed || (_track?.SessionCount ?? 0) <= 1 || e.Delta == 0)
+            {
+                return;
+            }
+
+            long now = Environment.TickCount64;
+            if (_lastSessionWheelTick != long.MinValue && now - _lastSessionWheelTick < SessionWheelDebounceMs)
+            {
+                e.Handled = true;
+                return;
+            }
+
+            int direction = e.Delta < 0 ? +1 : -1;
+            _pendingSwitchDirection = direction;
+            if (_mediaService.SwitchSession(direction))
+            {
+                _lastSessionWheelTick = now;
+            }
+            else
+            {
+                _pendingSwitchDirection = 0;
+            }
+
+            e.Handled = true;
+        }
+
+        private void RequestSessionSwitch(int delta)
+        {
+            if (_isDisposed || delta == 0 || (_track?.SessionCount ?? 0) <= 1)
+            {
+                return;
+            }
+
+            _pendingSwitchDirection = delta;
+            if (!_mediaService.SwitchSession(delta))
+            {
+                _pendingSwitchDirection = 0;
+            }
+        }
+
+        private void PlaySessionSwitchAnimation(int direction)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            // Exaggerated slide for the two-session case so the wrap-around reads clearly.
+            double factor = (_track?.SessionCount ?? 0) == 2 ? 1.6 : 1.0;
+            double dir = direction < 0 ? -1.0 : 1.0;
+
+            // ---- Expanded card: slide/scale/fade rows 1-4 underneath the anchored header ----
+            CubicEase slideEase = new() { EasingMode = EasingMode.EaseOut };
+            CubicEase scaleEase = new() { EasingMode = EasingMode.EaseOut };
+            QuadraticEase fadeEase = new() { EasingMode = EasingMode.EaseOut };
+
+            ExpandedSwitchTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+            ExpandedSwitchTranslate.X = dir * ExpandedSwitchSlideDistance * factor;
+            ExpandedSwitchTranslate.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(dir * ExpandedSwitchSlideDistance * factor, 0.0, SessionSwitchSlideDuration)
+                {
+                    EasingFunction = slideEase,
+                });
+
+            ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            ExpandedSwitchScale.ScaleX = 0.96;
+            ExpandedSwitchScale.ScaleY = 0.96;
+            ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+                new DoubleAnimation(0.96, 1.0, SessionSwitchScaleDuration) { EasingFunction = scaleEase });
+            ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+                new DoubleAnimation(0.96, 1.0, SessionSwitchScaleDuration) { EasingFunction = scaleEase });
+
+            ExpandedSwitchContainer.BeginAnimation(OpacityProperty, null);
+            ExpandedSwitchContainer.Opacity = 0.18;
+            ExpandedSwitchContainer.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.18, 1.0, SessionSwitchFadeDuration) { EasingFunction = fadeEase });
+
+            // Blurred backdrop pulse so artwork transitions smoothly between sources.
+            CardBackdropArt.BeginAnimation(OpacityProperty, null);
+            CardBackdropArt.Opacity = 0.25;
+            CardBackdropArt.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.25, 0.82, SessionSwitchBackdropDuration) { EasingFunction = fadeEase });
+
+            // Header source label pulse (kept outside the slide transform so the header stays anchored).
+            SourceAppLabel.BeginAnimation(OpacityProperty, null);
+            SourceAppLabel.Opacity = 0.35;
+            SourceAppLabel.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.35, 1.0, SessionSwitchLabelDuration) { EasingFunction = fadeEase });
+
+            // ---- Collapsed pill: vertical slide + fade ----
+            if (!_isExpanded)
+            {
+                CubicEase collapseSlideEase = new() { EasingMode = EasingMode.EaseOut };
+                QuadraticEase collapseFadeEase = new() { EasingMode = EasingMode.EaseOut };
+
+                CollapsedSwitchTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+                CollapsedSwitchTranslate.Y = dir * CollapsedSwitchSlideDistance * factor;
+                CollapsedSwitchTranslate.BeginAnimation(TranslateTransform.YProperty,
+                    new DoubleAnimation(dir * CollapsedSwitchSlideDistance * factor, 0.0, CollapsedSwitchSlideDuration)
+                    {
+                        EasingFunction = collapseSlideEase,
+                    });
+
+                CollapsedLayer.BeginAnimation(OpacityProperty, null);
+                CollapsedLayer.Opacity = 0.25;
+                CollapsedLayer.BeginAnimation(OpacityProperty,
+                    new DoubleAnimation(0.25, 1.0, CollapsedSwitchFadeDuration) { EasingFunction = collapseFadeEase });
+            }
         }
 
         private double GetTargetExpandedHeight()
@@ -1140,6 +1476,7 @@ namespace SpotifyDynamicIsland
             }
 
             _isExpanded = false;
+            _pendingSwitchDirection = 0;
             UpdateSeekBarPlayingState();
             ApplyEqualizerVisual(_track?.IsPlaying == true); // Resume mini wave when collapsed
 
@@ -1157,6 +1494,18 @@ namespace SpotifyDynamicIsland
                     ApplyCollapsedChrome();
                 }
             });
+            // Snap any lingering session-switch transforms to their resting state while the
+            // collapsed layer fades back in, so the pill never looks tilted.
+            CollapsedSwitchTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            CollapsedSwitchTranslate.Y = 0;
+            ExpandedSwitchTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+            ExpandedSwitchTranslate.X = 0;
+            ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            ExpandedSwitchScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            ExpandedSwitchScale.ScaleX = 1;
+            ExpandedSwitchScale.ScaleY = 1;
+            ExpandedSwitchContainer.BeginAnimation(OpacityProperty, null);
+            ExpandedSwitchContainer.Opacity = 1;
 
             AnimatePill(
                 GetTargetCollapsedWidth(),

@@ -1,10 +1,16 @@
-name: Build and Release Windows EXE
+name: Build and Release Windows App (Velopack)
 
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (semver, e.g. 1.0.4)'
+        required: false
+        default: '1.0.4'
+        type: string
 
 permissions:
   contents: write
@@ -22,27 +28,71 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
-      - name: Publish single-file win-x64 executable
+      - name: Determine version
+        shell: pwsh
         run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $version = $env:GITHUB_REF.Substring('refs/tags/v'.Length)
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+            $version = $env:INPUT_VERSION.Trim().TrimStart('v')
+          } else {
+            $version = '1.0.4'
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+([\-.].*)?$') {
+            Write-Error "Invalid version '$version' (expected semver like 1.0.4)"
+            exit 1
+          }
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Building version $version"
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+
+      - name: Publish self-contained win-x64 (Velopack directory layout)
+        shell: pwsh
+        run: |
+          # No PublishSingleFile: Velopack packages the publish directory and generates optimal delta patches.
           dotnet publish SpotifyDynamicIsland.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
-            -p:PublishSingleFile=true `
-            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=$env:APP_VERSION `
             -p:DebugType=none `
             -p:DebugSymbols=false `
             -o publish
 
-      - name: Upload build artifact
+      - name: Install Velopack CLI
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download previous release (for delta updates)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          vpk download github --repoUrl "https://github.com/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}" -o Releases
+
+      - name: Pack with Velopack
+        shell: pwsh
+        run: |
+          vpk pack `
+            -u SpotifyDynamicIsland `
+            -v $env:APP_VERSION `
+            -p publish `
+            -e SpotifyDynamicIsland.exe `
+            --packTitle "Spotify Dynamic Island" `
+            --icon Assets/app.ico `
+            -o Releases
+
+      - name: Upload Velopack artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SpotifyDynamicIsland-win-x64
-          path: publish/SpotifyDynamicIsland.exe
+          path: Releases/*
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: publish/SpotifyDynamicIsland.exe
+          files: Releases/*

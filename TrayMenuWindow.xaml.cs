@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using SpotifyDynamicIsland.Models;
 using SpotifyDynamicIsland.Services;
 using Drawing = System.Drawing;
@@ -29,47 +30,71 @@ namespace SpotifyDynamicIsland
         private const double ShadowMarginBottom = 26;
         private const double WorkAreaPadding = 8;
 
+        private static readonly Brush NeutralBadgeBackground = CreateFrozenBrush(0x10, 0xFF, 0xFF, 0xFF);
+        private static readonly Brush NeutralBadgeForeground = CreateFrozenBrush(0xFF, 0x9A, 0x9A, 0xA6);
+        private static readonly Brush GreenBadgeBackground = CreateFrozenBrush(0x33, 0x1D, 0xB9, 0x54);
+        private static readonly Brush GreenBadgeForeground = CreateFrozenBrush(0xFF, 0x1E, 0xD7, 0x60);
+
         private readonly AppSettings _settings;
         private readonly SettingsService _settingsService;
         private readonly MediaService _mediaService;
+        private readonly UpdateService _updateService;
         private readonly Func<bool> _isMainWindowVisible;
         private readonly Action _toggleMainWindow;
         private readonly Action _refreshMainWindow;
         private readonly Action _exitApplication;
+        private readonly Action _applyUpdateAndRestart;
 
         private readonly List<(int OffsetMs, Button Button)> _offsetButtons = new();
         private readonly List<(int MonitorIndex, Button Button)> _monitorButtons = new();
 
         private bool _isPositioning;
         private bool _isClosing;
+        private bool _isUpdateRestarting;
 
         public TrayMenuWindow(
             AppSettings settings,
             SettingsService settingsService,
             MediaService mediaService,
+            UpdateService updateService,
             Func<bool> isMainWindowVisible,
             Action toggleMainWindow,
             Action refreshMainWindow,
-            Action exitApplication)
+            Action exitApplication,
+            Action applyUpdateAndRestart)
         {
             ArgumentNullException.ThrowIfNull(settings);
             ArgumentNullException.ThrowIfNull(settingsService);
             ArgumentNullException.ThrowIfNull(mediaService);
+            ArgumentNullException.ThrowIfNull(updateService);
             ArgumentNullException.ThrowIfNull(isMainWindowVisible);
             ArgumentNullException.ThrowIfNull(toggleMainWindow);
             ArgumentNullException.ThrowIfNull(refreshMainWindow);
             ArgumentNullException.ThrowIfNull(exitApplication);
+            ArgumentNullException.ThrowIfNull(applyUpdateAndRestart);
 
             _settings = settings;
             _settingsService = settingsService;
             _mediaService = mediaService;
+            _updateService = updateService;
             _isMainWindowVisible = isMainWindowVisible;
             _toggleMainWindow = toggleMainWindow;
             _refreshMainWindow = refreshMainWindow;
             _exitApplication = exitApplication;
+            _applyUpdateAndRestart = applyUpdateAndRestart;
 
             InitializeComponent();
             BuildOffsetPills();
+
+            _updateService.StateChanged += OnUpdateServiceStateChanged;
+            Closed += OnWindowClosed;
+        }
+
+        private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
+        {
+            var brush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(a, r, g, b));
+            brush.Freeze();
+            return brush;
         }
 
         /// <summary>
@@ -88,6 +113,7 @@ namespace SpotifyDynamicIsland
             RefreshCheckmarks();
             RefreshOffsetPills();
             RebuildMonitorPills();
+            RefreshUpdateRow();
 
             Drawing.Point cursorPx = WinForms.Cursor.Position;
             WinForms.Screen screen = WinForms.Screen.FromPoint(cursorPx);
@@ -293,6 +319,64 @@ namespace SpotifyDynamicIsland
             }
         }
 
+        private void RefreshUpdateRow()
+        {
+            UpdateStatus status = _updateService.Status;
+            string currentVersion = _updateService.CurrentVersion;
+            string availableVersion = string.IsNullOrWhiteSpace(_updateService.AvailableVersion)
+                ? currentVersion
+                : _updateService.AvailableVersion!;
+
+            bool isReady = status == UpdateStatus.ReadyToRestart;
+            bool isBusy = status is UpdateStatus.Checking or UpdateStatus.Downloading;
+
+            string text;
+            string badgeVersion;
+
+            switch (status)
+            {
+                case UpdateStatus.Checking:
+                    text = "Kontrol ediliyor...";
+                    badgeVersion = currentVersion;
+                    break;
+                case UpdateStatus.Downloading:
+                    text = $"İndiriliyor... %{_updateService.DownloadProgress}";
+                    badgeVersion = availableVersion;
+                    break;
+                case UpdateStatus.ReadyToRestart:
+                    text = "Güncelle ve Yeniden Başlat";
+                    badgeVersion = availableVersion;
+                    break;
+                case UpdateStatus.UpToDate:
+                    text = "Uygulama Güncel";
+                    badgeVersion = currentVersion;
+                    break;
+                case UpdateStatus.NotInstalled:
+                    text = "Kurulu sürüm değil";
+                    badgeVersion = currentVersion;
+                    break;
+                case UpdateStatus.Error:
+                    text = "Güncelleme kontrol edilemedi";
+                    badgeVersion = currentVersion;
+                    break;
+                case UpdateStatus.Idle:
+                default:
+                    text = "Güncellemeleri Kontrol Et";
+                    badgeVersion = currentVersion;
+                    break;
+            }
+
+            UpdateText.Text = text;
+            UpdateBadgeText.Text = "v" + badgeVersion;
+
+            UpdateBadgeBorder.Background = isReady ? GreenBadgeBackground : NeutralBadgeBackground;
+            UpdateBadgeText.Foreground = isReady ? GreenBadgeForeground : NeutralBadgeForeground;
+            UpdateIcon.Foreground = isReady ? GreenBadgeForeground : (Brush)UpdateRowIconDefault;
+            UpdateButton.IsEnabled = !isBusy;
+        }
+
+        private static readonly Brush UpdateRowIconDefault = CreateFrozenBrush(0xFF, 0xE4, 0xE4, 0xEC);
+
         // ------------------------------------------------------------------
         //  Menu item handlers
         // ------------------------------------------------------------------
@@ -335,6 +419,55 @@ namespace SpotifyDynamicIsland
             RefreshCheckmarks();
         }
 
+        private void OnUpdateClick(object sender, RoutedEventArgs e)
+        {
+            UpdateStatus status = _updateService.Status;
+
+            if (status is UpdateStatus.Checking or UpdateStatus.Downloading)
+            {
+                return;
+            }
+
+            if (status == UpdateStatus.ReadyToRestart)
+            {
+                if (_isUpdateRestarting)
+                {
+                    return;
+                }
+
+                _isUpdateRestarting = true;
+                CloseSafe();
+                _applyUpdateAndRestart();
+                return;
+            }
+
+            _ = _updateService.CheckAndDownloadAsync(userInitiated: true);
+        }
+
+        private void OnUpdateServiceStateChanged()
+        {
+            if (_isClosing || Dispatcher is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (Dispatcher.CheckAccess())
+                {
+                    RefreshUpdateRow();
+                }
+                else
+                {
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshUpdateRow));
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+
         private void OnExitClick(object sender, RoutedEventArgs e)
         {
             CloseSafe();
@@ -351,6 +484,12 @@ namespace SpotifyDynamicIsland
             {
                 CloseSafe();
             }
+        }
+
+        private void OnWindowClosed(object? sender, EventArgs e)
+        {
+            _updateService.StateChanged -= OnUpdateServiceStateChanged;
+            Closed -= OnWindowClosed;
         }
 
         private void OnWindowKeyDown(object sender, KeyEventArgs e)

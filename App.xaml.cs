@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Threading;
 using SpotifyDynamicIsland.Models;
 using SpotifyDynamicIsland.Services;
+using Velopack;
 using Drawing = System.Drawing;
 using WinForms = System.Windows.Forms;
 
@@ -31,8 +32,25 @@ namespace SpotifyDynamicIsland
         private MediaService? _mediaService;
         private LyricsService? _lyricsService;
         private SettingsService? _settingsService;
+        private UpdateService? _updateService;
         private AppSettings? _settings;
         private bool _isExiting;
+
+        /// <summary>
+        /// Custom entry point. Velopack's <see cref="VelopackApp"/> MUST run before any
+        /// WPF initialization so install/update/uninstall hooks are processed correctly.
+        /// </summary>
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            VelopackApp.Build()
+                .OnBeforeUninstallFastCallback(_ => new SettingsService().ApplyStartupSetting(false))
+                .Run();
+
+            var app = new App();
+            app.InitializeComponent();
+            app.Run();
+        }
 
         protected override void OnStartup(StartupEventArgs e)
         {
@@ -56,6 +74,9 @@ namespace SpotifyDynamicIsland
                 _mediaService = new MediaService();
                 _mediaService.SetSpotifyOnly(_settings.SpotifyOnly);
                 _lyricsService = new LyricsService();
+
+                _updateService = new UpdateService();
+                _updateService.StartBackgroundPolling();
 
                 _mainWindow = new MainWindow(_mediaService, _lyricsService, _settingsService);
                 _mainWindow.Show();
@@ -257,7 +278,7 @@ namespace SpotifyDynamicIsland
 
         private void ShowTrayMenu()
         {
-            if (_isExiting || _settings is null || _settingsService is null || _mediaService is null)
+            if (_isExiting || _settings is null || _settingsService is null || _mediaService is null || _updateService is null)
             {
                 return;
             }
@@ -268,10 +289,12 @@ namespace SpotifyDynamicIsland
                 _settings,
                 _settingsService,
                 _mediaService,
+                _updateService,
                 isMainWindowVisible: () => _mainWindow?.IsDockedVisible == true,
                 toggleMainWindow: ToggleWindowVisibility,
                 refreshMainWindow: () => _mainWindow?.RefreshFromSettings(),
-                exitApplication: ExitApplication);
+                exitApplication: ExitApplication,
+                applyUpdateAndRestart: ApplyPendingUpdateAndRestart);
 
             menu.Closed += (_, _) =>
             {
@@ -355,6 +378,88 @@ namespace SpotifyDynamicIsland
             }
         }
 
+        /// <summary>
+        /// Applies a downloaded Velopack update and restarts the app, tearing down our own
+        /// UI/tray resources and releasing the single-instance mutex first so the relaunched
+        /// process acquires it immediately without conflict.
+        /// </summary>
+        private void ApplyPendingUpdateAndRestart()
+        {
+            UpdateService? updateService = _updateService;
+            if (updateService is null)
+            {
+                return;
+            }
+
+            if (!updateService.ApplyUpdateAndRestart(ReleaseForRestart))
+            {
+                return;
+            }
+
+            // Velopack will terminate this process once the update is staged for restart.
+            _isExiting = true;
+        }
+
+        /// <summary>
+        /// Tears down tray/window resources and releases the single-instance mutex synchronously.
+        /// Invoked by <see cref="UpdateService.ApplyUpdateAndRestart"/> right before the update
+        /// is applied and the process restarts.
+        /// </summary>
+        private void ReleaseForRestart()
+        {
+            DisposeTrayResources();
+
+            try
+            {
+                MainWindow? window = _mainWindow;
+                _mainWindow = null;
+                window?.PrepareForExit();
+                window?.Close();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+
+            try
+            {
+                MediaService? media = _mediaService;
+                _mediaService = null;
+                media?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+
+            ReleaseSingleInstanceMutex();
+        }
+
+        private void ReleaseSingleInstanceMutex()
+        {
+            if (_singleInstanceMutex is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_ownsMutex)
+                {
+                    _singleInstanceMutex.ReleaseMutex();
+                }
+            }
+            catch
+            {
+                // The mutex may already have been released / abandoned.
+            }
+            finally
+            {
+                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex = null;
+            }
+        }
+
         private void ExitApplication()
         {
             if (_isExiting)
@@ -365,6 +470,17 @@ namespace SpotifyDynamicIsland
             _isExiting = true;
 
             DisposeTrayResources();
+
+            try
+            {
+                UpdateService? updateService = _updateService;
+                _updateService = null;
+                updateService?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
 
             try
             {
@@ -400,6 +516,17 @@ namespace SpotifyDynamicIsland
 
             try
             {
+                UpdateService? updateService = _updateService;
+                _updateService = null;
+                updateService?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+
+            try
+            {
                 MainWindow? window = _mainWindow;
                 _mainWindow = null;
                 window?.PrepareForExit();
@@ -421,25 +548,7 @@ namespace SpotifyDynamicIsland
                 System.Diagnostics.Debug.WriteLine(ex);
             }
 
-            if (_singleInstanceMutex is not null)
-            {
-                try
-                {
-                    if (_ownsMutex)
-                    {
-                        _singleInstanceMutex.ReleaseMutex();
-                    }
-                }
-                catch
-                {
-                    // The mutex may already have been released / abandoned.
-                }
-                finally
-                {
-                    _singleInstanceMutex.Dispose();
-                    _singleInstanceMutex = null;
-                }
-            }
+            ReleaseSingleInstanceMutex();
 
             base.OnExit(e);
         }

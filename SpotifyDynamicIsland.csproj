@@ -10,13 +10,25 @@
     <AssemblyName>SpotifyDynamicIsland</AssemblyName>
     <RootNamespace>SpotifyDynamicIsland</RootNamespace>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>1.0.4</Version>
     <Product>Spotify Dynamic Island</Product>
+    <!-- Custom entry point: Velopack hooks run before WPF initializes. -->
+    <StartupObject>SpotifyDynamicIsland.App</StartupObject>
   </PropertyGroup>
 
   <ItemGroup>
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Compile App.xaml as a regular Page so the SDK does not generate a Main() entry point. -->
+    <ApplicationDefinition Remove="App.xaml" />
+    <Page Include="App.xaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
 
 </Project>

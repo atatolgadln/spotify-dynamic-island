@@ -1895,6 +1895,22 @@ namespace SpotifyDynamicIsland
             TrackInfo? track = _track;
             if (track is null)
             {
+                // Nothing is playing yet ("Medya bekleniyor..." / "Spotify bekleniyor..."):
+                // start Spotify minimized in the background and ask it to play.
+                _transportBusy = true;
+                try
+                {
+                    await _mediaService.LaunchSpotifyAndPlayAsync();
+                }
+                catch
+                {
+                    // Launch failures are transient; stay on the idle state.
+                }
+                finally
+                {
+                    _transportBusy = false;
+                }
+
                 return;
             }
 

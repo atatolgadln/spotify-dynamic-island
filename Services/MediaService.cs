@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -35,6 +38,17 @@ public sealed class MediaService : IDisposable
     private const int MaxArtworkBytes = 8 * 1024 * 1024; // 8 MB cap against oversized SMTC artwork streams
     private long _pushVersion;
     private bool _disposed;
+
+    // ---- "Launch Spotify Minimized & Play" --------------------------------
+    // 0 = idle, 1 = a launch/resume attempt is in flight. Guarded with Interlocked
+    // so rapid Play clicks never race two launches (or two SMTC resumes).
+    private int _isLaunchingSpotify;
+    private static readonly TimeSpan SpotifySessionWaitTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SpotifySessionPollInterval = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan SpotifyWindowMinimizeWatchDuration = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan SpotifyWindowMinimizePollInterval = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan SpotifySmtcRegisterDelay = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan SpotifyAppCommandInterval = TimeSpan.FromMilliseconds(400);
 
     public bool SpotifyOnly { get; private set; } = true;
 
@@ -81,6 +95,155 @@ public sealed class MediaService : IDisposable
         if (session is not null)
         {
             await session.TryTogglePlayPauseAsync().AsTask();
+        }
+    }
+
+    /// <summary>
+    /// Resumes playback on the current SMTC session without blindly toggling it: if the
+    /// session is already playing the call is a no-op, otherwise <c>TryPlay</c> is used
+    /// (falling back to <c>TryTogglePlayPause</c> only when <c>TryPlay</c> is unsupported).
+    /// Safe to call when no session is active.
+    /// </summary>
+    public Task<bool> TryPlayAsync()
+    {
+        var session = _activeSession ?? FindSpotifySession(_sessionManager);
+        return session is null ? Task.FromResult(false) : TryPlayOnSessionAsync(session);
+    }
+
+    /// <summary>
+    /// Fallback for callers that only know how to toggle: resumes the active session
+    /// with <c>TryPlay</c> and toggles only when the session does not support <c>TryPlay</c>.
+    /// No-op when nothing is active.
+    /// </summary>
+    public Task<bool> TryTogglePlayPauseAsync()
+    {
+        var session = _activeSession ?? FindSpotifySession(_sessionManager);
+        if (session is null)
+        {
+            return Task.FromResult(false);
+        }
+
+        return TogglePlayPauseOnSessionAsync(session);
+    }
+
+    private static async Task<bool> TogglePlayPauseOnSessionAsync(
+        GlobalSystemMediaTransportControlsSession session)
+    {
+        try
+        {
+            bool ok = await session.TryPlayAsync().AsTask().ConfigureAwait(false);
+            if (!ok)
+            {
+                ok = await session.TryTogglePlayPauseAsync().AsTask().ConfigureAwait(false);
+            }
+
+            return ok;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// "Launch Spotify Minimized &amp; Play" — used when the user clicks Play while no
+    /// media is active. If Spotify is not running it is started minimized (desktop exe
+    /// first, then the Store alias, then the <c>spotify:</c> URI); Store/URI launches
+    /// that briefly flash a window are pushed back to the taskbar. Then waits for the
+    /// Spotify SMTC session to register and asks it to play. If Spotify is already
+    /// running it simply waits for its session and plays (nudging the hidden main
+    /// window with <c>WM_APPCOMMAND</c> if SMTC does not register).
+    /// Never throws; returns <c>true</c> once a play request was issued.
+    /// </summary>
+    public async Task<bool> LaunchSpotifyAndPlayAsync()
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        // Atomic guard: only one launch/resume at a time. A click that arrives while
+        // a launch is already in flight is ignored.
+        if (Interlocked.CompareExchange(ref _isLaunchingSpotify, 1, 0) != 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            Process[] existing = GetSpotifyProcesses();
+            bool alreadyRunning = existing.Length > 0;
+
+            if (!alreadyRunning)
+            {
+                if (!await LaunchSpotifyMinimizedAsync().ConfigureAwait(false))
+                {
+                    return false;
+                }
+            }
+
+            // Store/URI launches (and cold starts of the desktop client that ignore
+            // --minimized) may pop a main window; briefly watch for it and push it
+            // back to the taskbar with SW_SHOWMINNOACTIVE while the SMTC session comes
+            // up. Runs concurrently with the wait below.
+            using var minimizeCts = new CancellationTokenSource();
+            Task minimizeWatch = Task.Run(
+                () => MinimizeSpotifyWindowsForStartupAsync(minimizeCts.Token));
+
+            GlobalSystemMediaTransportControlsSession? session =
+                await WaitForSpotifySessionAsync(SpotifySessionWaitTimeout).ConfigureAwait(false);
+
+            if (session is null && alreadyRunning)
+            {
+                // Already running but SMTC never registered: nudge the process by
+                // delivering a media command to its window, then give SMTC a little
+                // more time to appear.
+                _ = await TrySendMediaCommandToSpotifyAsync().ConfigureAwait(false);
+                session = await WaitForSpotifySessionAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            }
+
+            if (session is not null)
+            {
+                ApplyActiveSession(session);
+            }
+
+            // Give a freshly started client a beat to finish initializing SMTC
+            // play controls before we press Play.
+            await Task.Delay(SpotifySmtcRegisterDelay).ConfigureAwait(false);
+
+            bool played;
+            if (session is not null)
+            {
+                played = await TryPlayOnSessionAsync(session).ConfigureAwait(false);
+            }
+            else
+            {
+                // No SMTC session at all (Spotify running hidden in the tray without
+                // having registered, or SMTC unavailable): send WM_APPCOMMAND to its
+                // window and treat that as the play attempt.
+                played = await TrySendMediaCommandToSpotifyAsync().ConfigureAwait(false);
+            }
+
+            // Stop the minimize watcher so a slow launch does not keep it running.
+            try
+            {
+                minimizeCts.Cancel();
+                await minimizeWatch.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Never let background minimization affect the result.
+            }
+
+            return played;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _isLaunchingSpotify, 0);
         }
     }
 
@@ -1112,4 +1275,504 @@ public sealed class MediaService : IDisposable
         byte b = (byte)Math.Clamp((int)Math.Round((b1 + m) * 255.0), 0, 255);
         return Color.FromRgb(r, g, b);
     }
+
+    // ---- Spotify launch helpers -------------------------------------------
+
+    private static Process[] GetSpotifyProcesses()
+    {
+        try
+        {
+            return Process.GetProcessesByName("Spotify");
+        }
+        catch
+        {
+            return Array.Empty<Process>();
+        }
+    }
+
+    private static GlobalSystemMediaTransportControlsSession? FindSpotifySession(
+        GlobalSystemMediaTransportControlsSessionManager? manager)
+    {
+        if (manager is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var sessions = manager.GetSessions();
+            if (sessions is null || sessions.Count == 0)
+            {
+                return null;
+            }
+
+            GlobalSystemMediaTransportControlsSession[] all = sessions.ToArray();
+            foreach (var s in all)
+            {
+                if (IsSpotifySession(s))
+                {
+                    return s;
+                }
+            }
+
+            // Some Spotify builds (typically the Store/MSIX client) report a
+            // SourceAppUserModelId that does not contain "spotify"; match on the
+            // well-known SMTC app-id tokens instead (e.g. "SpotifyAB.SpotifyMusic_...").
+            foreach (var s in all)
+            {
+                try
+                {
+                    string appId = s.SourceAppUserModelId ?? string.Empty;
+                    if (appId.Contains("spotify", StringComparison.OrdinalIgnoreCase) ||
+                        appId.Contains("account_prod@microsoft.com", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return s;
+                    }
+                }
+                catch
+                {
+                    // Session may be invalid.
+                }
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<GlobalSystemMediaTransportControlsSession?> WaitForSpotifySessionAsync(TimeSpan timeout)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < timeout)
+        {
+            if (_disposed)
+            {
+                return null;
+            }
+
+            var session = FindSpotifySession(_sessionManager);
+            if (session is not null)
+            {
+                return session;
+            }
+
+            try
+            {
+                await Task.Delay(SpotifySessionPollInterval).ConfigureAwait(false);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        return _disposed ? null : FindSpotifySession(_sessionManager);
+    }
+
+    /// <summary>
+    /// Launches Spotify minimized via the first available path:
+    /// 1) %APPDATA%\Spotify\Spotify.exe --minimized (classic desktop install)
+    /// 2) %LOCALAPPDATA%\Microsoft\WindowsApps\Spotify.exe (Store alias)
+    /// 3) spotify: URI
+    /// </summary>
+    private static Task<bool> LaunchSpotifyMinimizedAsync()
+    {
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+        string[] candidates =
+        {
+            string.IsNullOrWhiteSpace(appData)
+                ? string.Empty
+                : Path.Combine(appData, "Spotify", "Spotify.exe"),
+            string.IsNullOrWhiteSpace(localAppData)
+                ? string.Empty
+                : Path.Combine(localAppData, "Microsoft", "WindowsApps", "Spotify.exe"),
+        };
+
+        // 1) Classic desktop install.
+        string desktopExe = candidates[0];
+        if (!string.IsNullOrEmpty(desktopExe) && File.Exists(desktopExe))
+        {
+            if (TryStartSpotifyProcess(desktopExe, "--minimized"))
+            {
+                return Task.FromResult(true);
+            }
+        }
+
+        // 2) Microsoft Store alias.
+        string storeExe = candidates[1];
+        if (!string.IsNullOrEmpty(storeExe) && File.Exists(storeExe))
+        {
+            if (TryStartSpotifyProcess(storeExe, string.Empty))
+            {
+                return Task.FromResult(true);
+            }
+        }
+
+        // 3) spotify: URI through the shell.
+        return Task.FromResult(TryStartSpotifyUri());
+    }
+
+    private static bool TryStartSpotifyProcess(string exePath, string arguments)
+    {
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = arguments,
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Minimized,
+            };
+            System.Diagnostics.Process.Start(info);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryStartSpotifyUri()
+    {
+        // Start from the shell so the registered spotify: protocol handler launches.
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = "spotify:",
+                UseShellExecute = true,
+            };
+            System.Diagnostics.Process.Start(info);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Briefly watches for the Spotify main window to appear and minimizes it with
+    /// <c>ShowWindow(SW_SHOWMINNOACTIVE)</c> so Store/URI launches that ignore
+    /// <c>--minimized</c> do not pop up in front of the user. Uses the first matching
+    /// process handle so Win32 calls can be made directly.
+    /// </summary>
+    private static async Task MinimizeSpotifyWindowsForStartupAsync(CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            while (stopwatch.Elapsed < SpotifyWindowMinimizeWatchDuration && !cancellationToken.IsCancellationRequested)
+            {
+                // Re-scan every tick: the Spotify window may appear some time after the
+                // process starts, and a Store/URI launch can create it late.
+                TryMinimizeSpotifyWindows();
+
+                try
+                {
+                    await Task.Delay(SpotifyWindowMinimizePollInterval, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+        catch
+        {
+            // Best effort only.
+        }
+    }
+
+    /// <summary>
+    /// Minimizes every visible top-level window owned by a Spotify process using
+    /// SW_SHOWMINNOACTIVE (7), without stealing focus. Falls back to enumerating
+    /// windows by process id for Store/MSIX clients whose MainWindowHandle is 0.
+    /// </summary>
+    private static bool TryMinimizeSpotifyWindows()
+    {
+        var processes = GetSpotifyProcesses();
+        if (processes.Length == 0)
+        {
+            return false;
+        }
+
+        var processIds = new HashSet<int>();
+        foreach (var process in processes)
+        {
+            try
+            {
+                processIds.Add(process.Id);
+            }
+            catch
+            {
+                // Process may have exited.
+            }
+        }
+
+        bool minimizedAny = false;
+
+        foreach (var process in processes)
+        {
+            try
+            {
+                nint hwnd = process.MainWindowHandle;
+                if (hwnd != 0 && IsWindowVisible(hwnd))
+                {
+                    ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+                    minimizedAny = true;
+                }
+            }
+            catch
+            {
+                // Process may have exited; the EnumWindows pass below still covers it.
+            }
+        }
+
+        // EnumWindows fallback: catches Store/MSIX windows with no MainWindowHandle
+        // and secondary windows that belong to the Spotify process tree.
+        try
+        {
+            EnumWindows((hWnd, _) =>
+            {
+                try
+                {
+                    if (hWnd == 0 || !IsWindowVisible(hWnd))
+                    {
+                        return true;
+                    }
+
+                    if (IsWindowMinimized(hWnd))
+                    {
+                        return true;
+                    }
+
+                    GetWindowThreadProcessId(hWnd, out uint windowPid);
+                    if (processIds.Contains((int)windowPid))
+                    {
+                        ShowWindow(hWnd, SW_SHOWMINNOACTIVE);
+                        minimizedAny = true;
+                    }
+                }
+                catch
+                {
+                    // Keep enumerating.
+                }
+
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch
+        {
+            // Enumeration is best effort.
+        }
+
+        return minimizedAny;
+    }
+
+    private static bool IsWindowMinimized(nint hWnd)
+    {
+        try
+        {
+            return IsIconic(hWnd);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task<bool> TryPlayOnSessionAsync(GlobalSystemMediaTransportControlsSession session)
+    {
+        try
+        {
+            if (IsSessionPlaying(session))
+            {
+                return true;
+            }
+
+            // Preferred: TryPlay (does not pause something that is already playing).
+            bool ok = await session.TryPlayAsync().AsTask().ConfigureAwait(false);
+            if (!ok)
+            {
+                // Fallback: toggle.
+                ok = await session.TryTogglePlayPauseAsync().AsTask().ConfigureAwait(false);
+            }
+
+            return ok;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Delivers an app-command media key (WM_APPCOMMAND) to the Spotify main window.
+    /// Used only when Spotify is already running but its SMTC session has not
+    /// registered: APPCOMMAND_MEDIA_PLAY wakes the client. If Spotify is already
+    /// playing, the play/pause command is sent instead and immediately followed by
+    /// a play command so the pause is undone after one command interval.
+    /// </summary>
+    private static async Task<bool> TrySendMediaCommandToSpotifyAsync()
+    {
+        try
+        {
+            nint hwnd = FindSpotifyMainWindowHandle();
+            if (hwnd == 0)
+            {
+                return false;
+            }
+
+            bool wasPlaying = false;
+            try
+            {
+                var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask().ConfigureAwait(false);
+                var existing = FindSpotifySession(manager);
+                wasPlaying = existing is not null && IsSessionPlaying(existing);
+            }
+            catch
+            {
+                // If we cannot tell, assume not playing and just send PLAY.
+            }
+
+            // APPCOMMAND_MEDIA_PLAY_PAUSE = 14, APPCOMMAND_MEDIA_PLAY = 46.
+            const int APPCOMMAND_MEDIA_PLAY_PAUSE = 14;
+            const int APPCOMMAND_MEDIA_PLAY = 46;
+
+            if (wasPlaying)
+            {
+                SendAppCommand(hwnd, APPCOMMAND_MEDIA_PLAY_PAUSE);
+                await Task.Delay(SpotifyAppCommandInterval).ConfigureAwait(false);
+                SendAppCommand(hwnd, APPCOMMAND_MEDIA_PLAY);
+                return true;
+            }
+
+            return SendAppCommand(hwnd, APPCOMMAND_MEDIA_PLAY);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static nint FindSpotifyMainWindowHandle()
+    {
+        var processes = GetSpotifyProcesses();
+        foreach (var process in processes)
+        {
+            try
+            {
+                nint hwnd = process.MainWindowHandle;
+                if (hwnd != 0)
+                {
+                    return hwnd;
+                }
+            }
+            catch
+            {
+                // Ignore exited processes.
+            }
+        }
+
+        // Fallback for Store/MSIX clients whose MainWindowHandle stays 0.
+        nint found = 0;
+        try
+        {
+            var processIds = new HashSet<int>();
+            foreach (var process in processes)
+            {
+                try
+                {
+                    processIds.Add(process.Id);
+                }
+                catch
+                {
+                    // Ignore exited processes.
+                }
+            }
+
+            if (processIds.Count == 0)
+            {
+                return 0;
+            }
+
+            EnumWindows((hWnd, _) =>
+            {
+                try
+                {
+                    if (hWnd == 0 || !IsWindowVisible(hWnd))
+                    {
+                        return true;
+                    }
+
+                    GetWindowThreadProcessId(hWnd, out uint windowPid);
+                    if (processIds.Contains((int)windowPid))
+                    {
+                        found = hWnd;
+                        return false;
+                    }
+                }
+                catch
+                {
+                    // Keep enumerating.
+                }
+
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch
+        {
+            // Best effort.
+        }
+
+        return found;
+    }
+
+    private const int WM_APPCOMMAND = 0x0319;
+    private const int SW_SHOWMINNOACTIVE = 7;
+
+    private static bool SendAppCommand(nint hwnd, int appCommand)
+    {
+        if (hwnd == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            nint lParam = (nint)((long)appCommand << 16);
+            SendMessage(hwnd, WM_APPCOMMAND, IntPtr.Zero, lParam);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private delegate bool EnumWindowsProc(nint hWnd, nint lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool IsWindowVisible(nint hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool IsIconic(nint hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc enumFunc, nint lParam);
 }

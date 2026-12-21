@@ -1,72 +1,59 @@
 <div align="center">
 
-# Spotify Dynamic Island — Now Bar for Windows
+# Spotify Dynamic Island — One UI Now Bar for Windows
 
-**Ultra-lightweight native Windows WPF floating media pill inspired by Samsung One UI Now Bar & Dynamic Island**  
-*Synced line-by-line lyrics • Audio-reactive liquid-glass wave timeline • Zero Electron • Zero Spotify API keys*
+**A native, hardware-accelerated Windows floating media pill inspired by Samsung One UI 7/8 Now Bar & Dynamic Island.**  
+*Per-app WASAPI Process Loopback FFT aurora waves • Synced line-by-line lyrics • Multi-session switcher • Auto-updates • Zero Electron*
 
 [![Latest Release](https://img.shields.io/github/v/release/atatolgadln/spotify-dynamic-island?style=for-the-badge&color=1DB954&label=Download&cacheSeconds=300)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/atatolgadln/spotify-dynamic-island/total?style=for-the-badge&color=2ea44f)](https://github.com/atatolgadln/spotify-dynamic-island/releases)
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=for-the-badge&logo=windows)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
+[![.NET WPF](https://img.shields.io/badge/Native-.NET%20WPF-512BD4?style=for-the-badge)](SpotifyDynamicIsland.sln)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
-[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
-[![Built with .NET](https://img.shields.io/badge/Native-.NET%20WPF-512BD4?style=for-the-badge)](SpotifyDynamicIsland.sln)
 
 <br />
 
-<!-- <video src="YOUR_DEMO_VIDEO_URL" controls autoplay loop muted width="720"></video> -->
+<!-- Drag & drop a 15-second MP4/GIF into a GitHub Issue/PR, copy the generated URL, and paste it below -->
+<!-- <video src="YOUR_DEMO_VIDEO_URL" controls autoplay loop muted width="760"></video> -->
 
 </div>
 
 ---
 
-## Why Another Dynamic Island for Windows?
+## Why This Exists
 
-Most existing Windows Dynamic Island apps run inside **Electron / Chromium**, eat 250–500 MB of RAM, stutter during animations, or require messy Spotify developer keys / cookies.
+Most Windows Dynamic Island clones wrap **Electron / Chromium**, burn 250–500 MB of RAM, animate fake sine waves, or ask for fragile Spotify developer keys / browser cookies.
 
-| Feature | Spotify Dynamic Island (This Repo) | Typical Electron Clones |
+| Feature | Spotify Dynamic Island | Typical Electron Clones |
 | :--- | :--- | :--- |
-| **Engine** | Pure Native C# WPF (DirectX hardware-accelerated) | Chromium / Electron / WebView2 |
-| **Idle / Paused CPU** | **0.0%** (timers & animations stop completely) | Constant background polling |
-| **Spotify Setup** | **Zero config** (native Windows SMTC, no API key/cookie) | OAuth / `sp_dc` token required |
-| **Synced Lyrics** | Free open-source [LRCLIB](https://lrclib.net/) + local disk cache | Often broken or Spotify-only |
-| **Dependencies** | **Zero third-party NuGet packages**, single `.exe` | Large runtime bundle |
+| **Engine** | Native C# WPF (DirectX hardware-accelerated) | Chromium / Electron / WebView2 |
+| **Audio Reactivity** | **True per-app Process Loopback + 1024-pt FFT** (isolates Spotify/app audio from Discord, games & notifications) | Fake sine animation or global system peak |
+| **Idle / Paused CPU** | **~0.0%** (capture thread & timers sleep automatically) | Constant background polling |
+| **Spotify Setup** | **Zero config** (Windows SMTC — no API key, no login, no `sp_dc` cookie) | OAuth / developer app / cookies |
+| **Synced Lyrics** | Free [LRCLIB](https://lrclib.net/) with smart fallback + local disk cache | Paid, broken, or Spotify-only |
+| **Updates** | Seamless **Velopack** delta auto-updates | Manual re-downloads |
 
 ---
 
-## Key Features
+## Highlights
 
-- **Samsung One UI Now Bar Aesthetic:** Full-bleed blurred album-art glass backdrop fading smoothly into pure obsidian black, with crisp 60/120fps animations and zero focus-steal (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) — safe over games and fullscreen apps.
-- **Audio-Reactive Liquid-Glass Wave Timeline:** Custom WPF `WavySeekBar` powered by Windows Core Audio (`IAudioMeterInformation`) with auto-gain beat response — flat glass line when paused, flowing dual-layer ocean wave when playing, click & drag to seek.
-- **Synced Line-by-Line Lyrics (LRCLIB):** Automatically fetches synced LRC lyrics with smart fallback matching and local disk caching (`%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`). Works even on tracks that don't show lyrics inside Spotify.
-- **Responsive Pill Width:** Dynamically measures each lyric line so short lyrics shrink snugly like a real notch while long lines expand cleanly without awkward truncation.
-- **Top-Edge Auto-Peek & Notch Pinning:** Hide anytime with `✕`, `Alt + D`, or tray click; brush the top-center of your monitor to peek it down as a popup, or click to pin it like a notch.
-- **WinUI 3 Fluent Dark Tray Menu:** Right-click the tray icon to toggle **Spotify-only vs All Media**, **Collapsed Lyrics**, **Auto-Hide When Paused**, **Lyric Sync Offset** (`-500ms .. +500ms`), **Monitor Selection**, and **Start with Windows**.
+- **3-Layer Luminous Aurora Wave (Expanded + Collapsed):** Custom 60fps WPF `WavySeekBar` and `MiniWaveEqualizer` rendered with an HSL-derived 3-layer aurora palette (`deep`, `+22° warm`, `+8° highlight`) and a circular ring thumb.
+- **Real Per-App Process Loopback + Pure C# FFT:** Uses Windows 10 21H1+ / Windows 11 `ActivateAudioInterfaceAsync` (`VAD\Process_Loopback`) with an in-place 1024-sample Radix-2 FFT — no external audio libraries. Splits **Bass (kick)**, **Mid (vocals)**, **High (shimmer)**, and **BeatPunch** with dynamic headroom so quiet parts stay visible and loud choruses never pin flat at the ceiling. Automatically falls back to per-session meter → global meter if unsupported.
+- **Multi-Media Session Switcher:** Works with **Spotify** (Win32 & Microsoft Store) plus browsers and system media players. Switch active sessions with mouse-wheel scroll or header arrows with One UI slide/scale transitions, with Spotify-first auto-priority.
+- **Synced Line-by-Line Lyrics:** Pulls timestamped LRC lyrics from [LRCLIB](https://lrclib.net/) and caches them locally (`%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`), including adjustable sync offset (`-500ms .. +500ms`).
+- **One-Click Launch Spotify Minimized:** Clicking Play while idle launches Spotify minimized in the background and starts playback automatically.
+- **Game & Fullscreen Safe:** Uses `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` so hovering or clicking never steals focus from games or active windows.
+- **Top-Edge Auto-Peek & Fluent Tray Menu:** Hide with `✕`, `Alt + D`, or tray click; brush the top-center monitor edge to peek, click to pin. Right-click the tray icon for **Spotify-only vs All Media**, **Collapsed Lyrics**, **Auto-Hide When Paused**, **Monitor Selection**, and **Start with Windows**.
 
 ---
 
 ## Installation
 
-1. Download **`SpotifyDynamicIsland.exe`** from the [**Latest Release**](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest).
-2. Double-click to run — no installation or `.NET` runtime required (self-contained `win-x64` binary).
-3. *(Optional)* Right-click the tray icon and enable **Windows ile Başlat** (Start with Windows).
+1. Download **`SpotifyDynamicIsland-win-Setup.exe`** from the [**Latest Release**](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest).
+2. Run the installer — no `.NET` runtime required (self-contained `win-x64` with automatic delta updates via Velopack).
+3. *(Optional)* Right-click the tray icon to enable **Start with Windows**.
 
-> **Note on Windows SmartScreen:** Because this is an unsigned open-source build, Windows SmartScreen may show a warning on first launch (*More info → Run anyway*). Every release binary is built transparently from this source code via [GitHub Actions](.github/workflows/release.yml).
-
----
-
-## Build from Source
-
-Requires **.NET SDK** (Windows 10/11):
-
-```powershell
-# Open in Visual Studio
-start SpotifyDynamicIsland.sln
-
-# Or build via CLI
-dotnet build SpotifyDynamicIsland.sln -c Release
-
-# Publish single-file executable (win-x64)
-dotnet publish SpotifyDynamicIsland.csproj -p:PublishProfile=Release-win-x64
-```
+> **Windows SmartScreen note:** Because this is an unsigned indie open-source project, SmartScreen may prompt on first run (*More info → Run anyway*). Every installer is built transparently from this repository via [GitHub Actions](.github/workflows/release.yml).
 
 ---
 
@@ -77,13 +64,29 @@ dotnet publish SpotifyDynamicIsland.csproj -p:PublishProfile=Release-win-x64
 | **Toggle Show / Hide** | `Alt + D` (global hotkey) or **Left-click** tray icon |
 | **Top-Edge Peek** | Hover the top-center edge of your monitor when hidden |
 | **Pin as Notch** | Click the pill while peeking |
-| **Open Settings Menu** | **Right-click** tray icon (WinUI 3 Fluent Dark menu) |
+| **Switch Media Session** | **Scroll wheel** over the pill or click `‹` / `›` in the header |
+| **Seek Track** | Click or drag anywhere along the aurora seek bar |
+| **Open Settings Menu** | **Right-click** tray icon |
+
+---
+
+## Build from Source
+
+Requires **.NET 11 SDK** on Windows 10/11:
+
+```powershell
+# Build
+dotnet build SpotifyDynamicIsland.sln -c Release
+
+# Publish self-contained win-x64
+dotnet publish SpotifyDynamicIsland.csproj -c Release -r win-x64 --self-contained true -o publish
+```
 
 ---
 
 ## Disclaimer
 
-This is an independent open-source project and is **not affiliated with, endorsed by, or associated with Spotify AB, Apple Inc., or Samsung Electronics Co., Ltd.** All product names and trademarks belong to their respective owners. Lyrics are fetched dynamically from the third-party open-source [LRCLIB](https://lrclib.net/) API and are not bundled with this software.
+Independent open-source project — **not affiliated with, endorsed by, or associated with Spotify AB, Apple Inc., or Samsung Electronics Co., Ltd.** Lyrics are fetched dynamically from the open-source [LRCLIB](https://lrclib.net/) API and are not bundled.
 
 ## License
 

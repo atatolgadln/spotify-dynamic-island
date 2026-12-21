@@ -78,7 +78,7 @@ public sealed class WavySeekBar : FrameworkElement
             OnThumbBrushChanged));
 
     private readonly DispatcherTimer _timer;
-    private readonly AudioMeterService _audioMeter = new();
+    private readonly AudioMeterService _audioMeter = AudioMeterService.Shared;
     private readonly double[] _history = new double[HistorySize];
     private int _historyHead;
     private double _envMin = 0.0;
@@ -87,6 +87,11 @@ public sealed class WavySeekBar : FrameworkElement
     private double _phase;
     private double _energy;      // 0..1 smoothed aurora energy (drives wave height)
     private double _swell;       // 0..1 smoothed slow swell modulation
+
+    // Per-layer frequency drivers (Bass/Beat -> back, Mid/Level -> middle, High/Beat -> front)
+    private double _driveBack;   // layer 1 (deep): bass + beat
+    private double _driveMid;    // layer 2 (warm): mid + level
+    private double _driveFront;  // layer 3 (highlight): high + beat
 
     // Aurora palette / brushes derived from AccentBrush
     private Brush _waveLayer1Brush;
@@ -212,21 +217,26 @@ public sealed class WavySeekBar : FrameworkElement
     private void DrawAuroraLayers(
         DrawingContext dc, double x0, double x1, double len, double baselineTopY, double waveAmp)
     {
-        // Layer 1 (back): deepest, broadest saturated accent hill, slowest drift.
+        double baseAmp = Math.Clamp(waveAmp, 0.0, MaxWaveHeight);
+
+        // Layer 1 (back, deep): driven by Bass + BeatPunch.
+        double ampBack = baseAmp * Math.Clamp(0.35 + _driveBack, 0.0, 1.0);
         StreamGeometry back = BuildAuroraGeometry(
-            x0, x1, len, baselineTopY, waveAmp * 1.0,
+            x0, x1, len, baselineTopY, ampBack,
             phaseOffset: 0.0, phaseSpeed: 0.65, cyclesA: 1.15, cyclesB: 1.85, swellBias: 0.20);
         dc.DrawGeometry(_waveLayer1Brush, null, back);
 
-        // Layer 2 (mid): hue-shifted warm-bright luminous hill, slightly faster & offset phase.
+        // Layer 2 (mid, warm): driven by Mid + Level.
+        double ampMid = baseAmp * Math.Clamp(0.30 + _driveMid, 0.0, 1.0);
         StreamGeometry mid = BuildAuroraGeometry(
-            x0, x1, len, baselineTopY, waveAmp * 0.90,
+            x0, x1, len, baselineTopY, ampMid,
             phaseOffset: 1.75, phaseSpeed: 0.95, cyclesA: 1.55, cyclesB: 2.35, swellBias: 0.35);
         dc.DrawGeometry(_waveLayer2Brush, null, mid);
 
-        // Layer 3 (front): sleek, narrow pastel highlight core drifting fastest.
+        // Layer 3 (front, highlight): driven by High + BeatPunch.
+        double ampFront = baseAmp * Math.Clamp(0.22 + _driveFront, 0.0, 1.0);
         StreamGeometry front = BuildAuroraGeometry(
-            x0, x1, len, baselineTopY, waveAmp * 0.64,
+            x0, x1, len, baselineTopY, ampFront,
             phaseOffset: 3.35, phaseSpeed: 1.30, cyclesA: 1.85, cyclesB: 2.70, swellBias: 0.50);
         dc.DrawGeometry(_waveLayer3Brush, null, front);
     }
@@ -366,8 +376,9 @@ public sealed class WavySeekBar : FrameworkElement
         // Gentle spatial breathing so the wave never freezes into a static ripple.
         double breathing = 0.90 + (0.10 * Math.Sin((_phase * 0.8) + (tc * Math.PI * 2.0) + (swellBias * 3.0)));
 
-        // Subtle per-position audio history modulation (smoothly interpolated, low weight).
-        double historyMod = 0.86 + (0.14 * SampleHistory(tc));
+        // Stronger per-position audio history modulation so the aurora shape visibly
+        // carries the song's rhythm contour.
+        double historyMod = 0.45 + (0.55 * SampleHistory(tc));
 
         double lift = amp * envelope * Math.Max(0.15, swell) * breathing * historyMod;
         if (lift < 0.0)
@@ -421,11 +432,29 @@ public sealed class WavySeekBar : FrameworkElement
 
         if (IsPlaying)
         {
-            double peak = _audioMeter.GetPeakLevel();
-            double normalized;
+            AudioMeterService.AudioFrame frame = _audioMeter.GetAudioFrame();
+            bool processLoopback = frame.IsProcessLoopback;
 
-            if (peak < 0.002)
+            double level, bass, mid, high, beat;
+            if (processLoopback)
             {
+                level = frame.Level;
+                bass = frame.Bass;
+                mid = frame.Mid;
+                high = frame.High;
+                beat = frame.BeatPunch;
+            }
+            else
+            {
+                // Fallback tiers expose no spectrum; drive everything from the overall level.
+                level = bass = mid = high = frame.Level;
+                beat = frame.Level;
+            }
+
+            double normalized;
+            if (level < 0.003)
+            {
+                // Real silence -> flat/calm.
                 normalized = 0.0;
                 _envMax = Math.Max(0.12, _envMax * 0.96);
                 _envMin *= 0.92;
@@ -434,19 +463,26 @@ public sealed class WavySeekBar : FrameworkElement
             {
                 // Auto-gain envelope: adapts to any system volume or mastered loudness so beat kicks
                 // and quiet passages create strong contrast.
-                _envMax = peak > _envMax ? peak : _envMax + (peak - _envMax) * 0.025;
-                _envMin = peak < _envMin ? peak : _envMin + (peak - _envMin) * 0.04;
+                _envMax = level > _envMax ? level : _envMax + (level - _envMax) * 0.025;
+                _envMin = level < _envMin ? level : _envMin + (level - _envMin) * 0.04;
                 double span = Math.Max(0.06, _envMax - _envMin);
-                double raw = Math.Clamp((peak - _envMin) / span, 0.0, 1.0);
+                double raw = Math.Clamp((level - _envMin) / span, 0.0, 1.0);
                 normalized = Math.Pow(raw, 1.35);
             }
 
-            // Quiet passages keep a gentle breathing swell (~0.20 floor -> ~3px);
-            // beat kicks drive the aurora up toward the full ~14px crest.
-            double floor = 0.20 + (0.05 * (0.5 + (0.5 * Math.Sin(_phase * 0.45))));
+            // Lower idle floor: ~0.04 keeps a gentle breathing base while audio is present,
+            // but true silence (handled above) pulls it to 0.0 so pauses go flat.
+            double floor = 0.04 + (0.05 * (0.5 + (0.5 * Math.Sin(_phase * 0.45))));
             double targetEnergy = floor + (normalized * (1.0 - floor));
-            double lerp = targetEnergy > _energy ? 0.20 : 0.10;
+            // Fast attack, crisp release so beat kicks snap immediately.
+            double lerp = targetEnergy > _energy ? 0.45 : 0.16;
             _energy += (targetEnergy - _energy) * lerp;
+
+            // Per-layer frequency drives (clamped 0..1) for the 3-band aurora.
+            double driveFloor = floor;
+            _driveBack += (Math.Clamp(driveFloor + (0.5 * bass) + (0.7 * beat), 0.0, 1.0) - _driveBack) * lerp;
+            _driveMid += (Math.Clamp(driveFloor + (0.5 * mid) + (0.4 * normalized), 0.0, 1.0) - _driveMid) * lerp;
+            _driveFront += (Math.Clamp(driveFloor + (0.5 * high) + (0.5 * beat), 0.0, 1.0) - _driveFront) * lerp;
 
             // Slow swell modulation (0..1) for organic phase speed.
             _swell += (normalized - _swell) * 0.10;
@@ -458,8 +494,12 @@ public sealed class WavySeekBar : FrameworkElement
         }
         else
         {
+            // Smooth energy collapse to a flat baseline when paused.
             _energy += (0.0 - _energy) * 0.14;
             _swell += (0.0 - _swell) * 0.14;
+            _driveBack += (0.0 - _driveBack) * 0.20;
+            _driveMid += (0.0 - _driveMid) * 0.20;
+            _driveFront += (0.0 - _driveFront) * 0.20;
             _historyHead = (_historyHead + 1) % HistorySize;
             _history[_historyHead] = Math.Clamp(_energy, 0.0, 1.0);
             _phase += 0.022;
@@ -501,7 +541,6 @@ public sealed class WavySeekBar : FrameworkElement
         _energy = 0.0;
         _swell = 0.0;
         _timer.Stop();
-        _audioMeter.Dispose();
     }
 
     private void UpdateAnimationState()

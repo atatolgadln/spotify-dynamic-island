@@ -344,6 +344,7 @@ namespace SpotifyDynamicIsland
             _mediaService.TrackChanged -= OnTrackChanged;
             StopAllTimers();
             CancelLyricsRequest();
+            AudioMeterService.Shared.Dispose();
 
             try
             {
@@ -375,6 +376,7 @@ namespace SpotifyDynamicIsland
             _mediaService.TrackChanged -= OnTrackChanged;
             StopAllTimers();
             CancelLyricsRequest();
+            AudioMeterService.Shared.Dispose();
 
             try
             {
@@ -524,6 +526,9 @@ namespace SpotifyDynamicIsland
         {
             TrackInfo? previous = _track;
             _track = track;
+
+            // Point the shared audio analyser at the new media app's output.
+            AudioMeterService.Shared.SetTargetApp(track?.SourceAppId);
 
             bool trackChanged = track is null
                 ? _trackKey is not null

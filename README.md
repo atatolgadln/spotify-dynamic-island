@@ -6,7 +6,6 @@
 *Per-app WASAPI Process Loopback FFT aurora waves • Synced line-by-line lyrics • Multi-session switcher • Auto-updates • Zero Electron*
 
 [![Latest Release](https://img.shields.io/github/v/release/atatolgadln/spotify-dynamic-island?style=for-the-badge&color=1DB954&label=Download&cacheSeconds=300)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/atatolgadln/spotify-dynamic-island/total?style=for-the-badge&color=2ea44f)](https://github.com/atatolgadln/spotify-dynamic-island/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=for-the-badge&logo=windows)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
 [![.NET WPF](https://img.shields.io/badge/Native-.NET%20WPF-512BD4?style=for-the-badge)](SpotifyDynamicIsland.sln)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)

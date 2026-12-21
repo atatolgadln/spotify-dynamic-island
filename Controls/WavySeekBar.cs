@@ -26,7 +26,7 @@ public sealed class WavySeekBar : FrameworkElement
     private const double ThumbInnerRadius = 4.0;
 
     // Maximum aurora crest height above the baseline (in DIPs)
-    private const double MaxWaveHeight = 14.5;
+    private const double MaxWaveHeight = 19.5;
     private const int HistorySize = 64;
 
     private static readonly Brush DefaultAccentBrush = CreateFrozenBrush(255, 0x1D, 0xB9, 0x54);
@@ -83,6 +83,7 @@ public sealed class WavySeekBar : FrameworkElement
     private int _historyHead;
     private double _envMin = 0.0;
     private double _envMax = 0.25;
+    private double _avgLevel = 0.0;
 
     private double _phase;
     private double _energy;      // 0..1 smoothed aurora energy (drives wave height)
@@ -220,21 +221,21 @@ public sealed class WavySeekBar : FrameworkElement
         double baseAmp = Math.Clamp(waveAmp, 0.0, MaxWaveHeight);
 
         // Layer 1 (back, deep): driven by Bass + BeatPunch.
-        double ampBack = baseAmp * Math.Clamp(0.35 + _driveBack, 0.0, 1.0);
+        double ampBack = baseAmp * Math.Clamp(0.62 + (0.68 * _driveBack), 0.0, 1.30);
         StreamGeometry back = BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampBack,
             phaseOffset: 0.0, phaseSpeed: 0.65, cyclesA: 1.15, cyclesB: 1.85, swellBias: 0.20);
         dc.DrawGeometry(_waveLayer1Brush, null, back);
 
         // Layer 2 (mid, warm): driven by Mid + Level.
-        double ampMid = baseAmp * Math.Clamp(0.30 + _driveMid, 0.0, 1.0);
+        double ampMid = baseAmp * Math.Clamp(0.52 + (0.62 * _driveMid), 0.0, 1.15);
         StreamGeometry mid = BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampMid,
             phaseOffset: 1.75, phaseSpeed: 0.95, cyclesA: 1.55, cyclesB: 2.35, swellBias: 0.35);
         dc.DrawGeometry(_waveLayer2Brush, null, mid);
 
         // Layer 3 (front, highlight): driven by High + BeatPunch.
-        double ampFront = baseAmp * Math.Clamp(0.22 + _driveFront, 0.0, 1.0);
+        double ampFront = baseAmp * Math.Clamp(0.40 + (0.58 * _driveFront), 0.0, 1.00);
         StreamGeometry front = BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampFront,
             phaseOffset: 3.35, phaseSpeed: 1.30, cyclesA: 1.85, cyclesB: 2.70, swellBias: 0.50);
@@ -363,7 +364,7 @@ public sealed class WavySeekBar : FrameworkElement
         double tc = Math.Clamp(t, 0.0, 1.0);
 
         // Smooth arch/bell envelope: 0 at both endpoints, broad luminous belly in the interior.
-        double arch = Math.Pow(Math.Sin(Math.PI * tc), 1.35);
+        double arch = Math.Pow(Math.Sin(Math.PI * tc), 0.95);
         // Mild endpoint taper so the very tips stay smooth even on very short bars.
         double edge = SmoothStep(0.0, 0.06, tc) * SmoothStep(0.0, 0.06, 1.0 - tc);
         double envelope = arch * (0.55 + 0.45 * edge);
@@ -371,22 +372,21 @@ public sealed class WavySeekBar : FrameworkElement
         // Traveling low-frequency swell: only ~1.5-3 broad hills across the played width.
         double waveAAngle = (tc * Math.PI * 2.0 * cyclesA) - (_phase * phaseSpeed) + phaseOffset;
         double waveBAngle = (tc * Math.PI * 2.0 * cyclesB) - (_phase * phaseSpeed * 1.27) + (phaseOffset * 1.6);
-        double swell = 0.62 + 0.38 * ((0.64 * Math.Sin(waveAAngle)) + (0.36 * Math.Sin(waveBAngle)));
+        double swell = 0.68 + 0.32 * ((0.64 * Math.Sin(waveAAngle)) + (0.36 * Math.Sin(waveBAngle)));
 
         // Gentle spatial breathing so the wave never freezes into a static ripple.
-        double breathing = 0.90 + (0.10 * Math.Sin((_phase * 0.8) + (tc * Math.PI * 2.0) + (swellBias * 3.0)));
+        double breathing = 0.92 + (0.08 * Math.Sin((_phase * 0.8) + (tc * Math.PI * 2.0) + (swellBias * 3.0)));
 
-        // Stronger per-position audio history modulation so the aurora shape visibly
-        // carries the song's rhythm contour.
-        double historyMod = 0.45 + (0.55 * SampleHistory(tc));
+        // Per-position audio history modulation so the aurora shape visibly carries the song's rhythm.
+        double historyMod = 0.60 + (0.40 * SampleHistory(tc));
 
-        double lift = amp * envelope * Math.Max(0.15, swell) * breathing * historyMod;
+        double lift = amp * envelope * Math.Max(0.20, swell) * breathing * historyMod;
         if (lift < 0.0)
         {
             lift = 0.0;
         }
 
-        const double minY = 1.5; // keep 1.5px headroom inside the control
+        const double minY = 0.5;
         return Math.Max(minY, baselineTopY - lift);
     }
 
@@ -452,37 +452,53 @@ public sealed class WavySeekBar : FrameworkElement
             }
 
             double normalized;
-            if (level < 0.003)
+            if (level < 0.0025)
             {
                 // Real silence -> flat/calm.
                 normalized = 0.0;
-                _envMax = Math.Max(0.12, _envMax * 0.96);
+                _envMax = Math.Max(0.10, _envMax * 0.96);
                 _envMin *= 0.92;
+                _avgLevel *= 0.85;
             }
             else
             {
-                // Auto-gain envelope: adapts to any system volume or mastered loudness so beat kicks
-                // and quiet passages create strong contrast.
-                _envMax = level > _envMax ? level : _envMax + (level - _envMax) * 0.025;
-                _envMin = level < _envMin ? level : _envMin + (level - _envMin) * 0.04;
-                double span = Math.Max(0.06, _envMax - _envMin);
+                // Adaptive loudness window (tracks both quiet and loud tracks without pinning).
+                _envMax = level > _envMax ? _envMax + (level - _envMax) * 0.15 : Math.Max(0.05, _envMax + (level - _envMax) * 0.015);
+                _envMin = level < _envMin ? level : _envMin + (level - _envMin) * 0.03;
+                double span = Math.Max(0.03, _envMax - _envMin);
                 double raw = Math.Clamp((level - _envMin) / span, 0.0, 1.0);
-                normalized = Math.Pow(raw, 1.35);
+                // Soft log-like curve so quiet audio stays visible while loud audio keeps headroom.
+                normalized = Math.Pow(raw, 0.72);
+                _avgLevel += (level - _avgLevel) * 0.08;
             }
 
-            // Lower idle floor: ~0.04 keeps a gentle breathing base while audio is present,
-            // but true silence (handled above) pulls it to 0.0 so pauses go flat.
-            double floor = 0.04 + (0.05 * (0.5 + (0.5 * Math.Sin(_phase * 0.45))));
-            double targetEnergy = floor + (normalized * (1.0 - floor));
-            // Fast attack, crisp release so beat kicks snap immediately.
-            double lerp = targetEnergy > _energy ? 0.45 : 0.16;
+            // Dynamic headroom split:
+            // - Sustained body caps around ~0.58 even at loud volume so it never pins at the ceiling.
+            // - Real transients (level spikes above rolling average + bass beat onset) use the top ~0.42 headroom.
+            double levelFlux = _avgLevel > 0.001 ? Math.Clamp((level - _avgLevel) / Math.Max(0.03, _avgLevel * 0.65), 0.0, 1.0) : 0.0;
+            double transient = Math.Clamp(Math.Max(beat * 0.95, levelFlux * 0.85), 0.0, 1.0);
+
+            double targetEnergy;
+            if (level < 0.0025)
+            {
+                targetEnergy = 0.0;
+            }
+            else
+            {
+                double minVisible = 0.16 + (0.04 * (0.5 + (0.5 * Math.Sin(_phase * 0.45))));
+                double sustainedBody = minVisible + (normalized * 0.40); // max ~0.60
+                targetEnergy = Math.Clamp(sustainedBody + (transient * 0.42), 0.0, 1.0);
+            }
+
+            // Fast attack on beats, natural release so peaks visibly bounce back down.
+            double lerp = targetEnergy > _energy ? 0.55 : 0.22;
             _energy += (targetEnergy - _energy) * lerp;
 
-            // Per-layer frequency drives (clamped 0..1) for the 3-band aurora.
-            double driveFloor = floor;
-            _driveBack += (Math.Clamp(driveFloor + (0.5 * bass) + (0.7 * beat), 0.0, 1.0) - _driveBack) * lerp;
-            _driveMid += (Math.Clamp(driveFloor + (0.5 * mid) + (0.4 * normalized), 0.0, 1.0) - _driveMid) * lerp;
-            _driveFront += (Math.Clamp(driveFloor + (0.5 * high) + (0.5 * beat), 0.0, 1.0) - _driveFront) * lerp;
+            // Per-layer frequency drives with headroom (capped smoothly so layers stay distinct).
+            double driveBase = level < 0.0025 ? 0.0 : 0.14;
+            _driveBack += (Math.Clamp(driveBase + (0.42 * bass) + (0.55 * beat), 0.0, 1.0) - _driveBack) * lerp;
+            _driveMid += (Math.Clamp(driveBase + (0.45 * mid) + (0.35 * normalized), 0.0, 1.0) - _driveMid) * lerp;
+            _driveFront += (Math.Clamp(driveBase + (0.45 * high) + (0.50 * transient), 0.0, 1.0) - _driveFront) * lerp;
 
             // Slow swell modulation (0..1) for organic phase speed.
             _swell += (normalized - _swell) * 0.10;

@@ -26,7 +26,7 @@ public sealed class AudioMeterService : IDisposable
     // 48000 Hz stereo IEEE-float loopback configuration.
     private const int SampleRate = 48000;
     private const int Channels = 2;
-    private const int FftSize = 512;
+    private const int FftSize = 1024;
 
     // Audio capture stays hot only while actively polled.
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromMilliseconds(1500);
@@ -52,7 +52,7 @@ public sealed class AudioMeterService : IDisposable
     private readonly object _gate = new();
     private readonly Thread _captureThread;
     private readonly ManualResetEventSlim _wake = new(false);
-    private readonly ConcurrentQueue<AudioFrame> _frames = new();
+    private AudioFrame _latestFrame;
 
     private string? _targetAppId;
     private long _lastPollUtcTicks;
@@ -79,6 +79,9 @@ public sealed class AudioMeterService : IDisposable
     private readonly double[] _fftImag = new double[FftSize];
     private readonly double[] _window = new double[FftSize];
     private float _rollAvgBass;
+    private float _envBass = 0.008f;
+    private float _envMid = 0.004f;
+    private float _envHigh = 0.001f;
 
     // Simple idle fast-slew smoothing so the equalizers stay calm between polls.
     private float _smoothLevel;
@@ -131,18 +134,14 @@ public sealed class AudioMeterService : IDisposable
     /// <summary>Returns the latest captured audio frame (fallback tier if none available).</summary>
     public AudioFrame GetAudioFrame()
     {
+        AudioFrame latest;
         lock (_gate)
         {
             _lastPollUtcTicks = DateTime.UtcNow.Ticks;
+            latest = _latestFrame;
         }
         WakeCapture();
-
-        if (_frames.TryDequeue(out AudioFrame frame))
-        {
-            return frame;
-        }
-
-        return new AudioFrame(_smoothLevel, _smoothBass, _smoothMid, _smoothHigh, _smoothBeat, _activeTier == 1);
+        return latest;
     }
 
     /// <summary>Compatibility shim: returns the smoothed overall level (0..1).</summary>
@@ -179,11 +178,11 @@ public sealed class AudioMeterService : IDisposable
             string? target;
             lock (_gate)
             {
-                shouldCapture = _disposed == false && !string.IsNullOrWhiteSpace(_targetAppId);
+                shouldCapture = _disposed == false;
+                target = _targetAppId;
             }
-            target = _targetAppId;
 
-            // Idle/silent: no app targeted or nobody polling us -> stop capture.
+            // Idle/silent: nobody polling us -> stop capture.
             if (!shouldCapture || HasGoneIdle())
             {
                 StopCaptureWhileIdle();
@@ -893,29 +892,52 @@ public sealed class AudioMeterService : IDisposable
         }
 
         double binWidth = SampleRate / (double)n;
-        int bassEnd = (int)(180.0 / binWidth);
-        int midEnd = (int)(2000.0 / binWidth);
-        int highEnd = (int)(10000.0 / binWidth);
-        if (highEnd > (n / 2)) highEnd = n / 2;
+        int bassEnd = Math.Max(2, (int)Math.Round(220.0 / binWidth));
+        int midEnd = Math.Max(bassEnd + 1, (int)Math.Round(2000.0 / binWidth));
+        int highEnd = Math.Min((n / 2) - 1, (int)Math.Round(10000.0 / binWidth));
 
-        double bass = 0, mid = 0, high = 0;
+        double bassSum = 0, midSum = 0, highSum = 0;
+        int bassCount = 0, midCount = 0, highCount = 0;
+        double norm = 2.0 / n;
         for (int b = 1; b <= highEnd; b++)
         {
-            double mag = Math.Sqrt((_fftReal[b] * _fftReal[b]) + (_fftImag[b] * _fftImag[b]));
-            if (b < bassEnd) bass += mag;
-            else if (b < midEnd) mid += mag;
-            else high += mag;
+            double mag = Math.Sqrt((_fftReal[b] * _fftReal[b]) + (_fftImag[b] * _fftImag[b])) * norm;
+            if (b <= bassEnd) { bassSum += mag; bassCount++; }
+            else if (b <= midEnd) { midSum += mag; midCount++; }
+            else { highSum += mag; highCount++; }
         }
+
+        float bassMean = bassCount > 0 ? (float)(bassSum / bassCount) : 0f;
+        float midMean = midCount > 0 ? (float)(midSum / midCount) : 0f;
+        float highMean = highCount > 0 ? (float)(highSum / highCount) : 0f;
+
+        // Per-band adaptive auto-gain so bands stay vivid at any Spotify/system volume.
+        float bassVal = NormalizeBand(bassMean, ref _envBass, 0.002f);
+        float midVal = NormalizeBand(midMean, ref _envMid, 0.001f);
+        float highVal = NormalizeBand(highMean, ref _envHigh, 0.0003f);
 
         // RMS level across the mono block.
         float rms = ComputeRms(mono);
-        float level = Math.Clamp(rms * 6.0f, 0f, 1f);
+        float level = Math.Clamp(rms * 5.0f, 0f, 1f);
 
         // Fast-slew smoothing for stable animation values.
-        _smoothLevel += (level - _smoothLevel) * 0.35f;
-        _smoothBass += (Smooth(bass) - _smoothBass) * 0.40f;
-        _smoothMid += (Smooth(mid) - _smoothMid) * 0.40f;
-        _smoothHigh += (Smooth(high) - _smoothHigh) * 0.40f;
+        _smoothLevel += (level - _smoothLevel) * 0.45f;
+        _smoothBass += (bassVal - _smoothBass) * 0.55f;
+        _smoothMid += (midVal - _smoothMid) * 0.45f;
+        _smoothHigh += (highVal - _smoothHigh) * 0.45f;
+    }
+
+    private static float NormalizeBand(float val, ref float env, float minFloor)
+    {
+        if (val < minFloor * 0.15f)
+        {
+            env = Math.Max(minFloor, env * 0.985f);
+            return 0f;
+        }
+
+        env = val > env ? env + (val - env) * 0.35f : Math.Max(minFloor, env * 0.992f);
+        float norm = Math.Clamp(val / Math.Max(minFloor, env), 0f, 1f);
+        return MathF.Pow(norm, 1.25f);
     }
 
     private static float ComputeRms(float[] mono)
@@ -930,13 +952,13 @@ public sealed class AudioMeterService : IDisposable
 
     private float ComputeBeatPunch()
     {
-        // Simple bass flux onset: how much the current bass exceeds the rolling average.
+        // Fast bass flux onset: how much the current bass exceeds the rolling average.
         float avg = _rollAvgBass;
-        _rollAvgBass += (_smoothBass - _rollAvgBass) * 0.25f;
+        _rollAvgBass += (_smoothBass - _rollAvgBass) * 0.18f;
 
-        float diff = _smoothBass - (avg * 1.15f);
-        float punch = Math.Clamp(diff / 0.35f, 0f, 1f);
-        _smoothBeat += (punch - _smoothBeat) * 0.50f;
+        float diff = _smoothBass - (avg * 1.05f);
+        float punch = Math.Clamp(diff / 0.22f, 0f, 1f);
+        _smoothBeat += (punch - _smoothBeat) * (punch > _smoothBeat ? 0.65f : 0.25f);
         return _smoothBeat;
     }
 
@@ -966,10 +988,9 @@ public sealed class AudioMeterService : IDisposable
 
     private void PushFrame(AudioFrame frame)
     {
-        _frames.Enqueue(frame);
-        while (_frames.Count > 4)
+        lock (_gate)
         {
-            _frames.TryDequeue(out _);
+            _latestFrame = frame;
         }
     }
 
@@ -1099,6 +1120,7 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IActivateAudioInterfaceAsyncOperation
     {
+        [PreserveSig]
         int GetActivateResult(out int activateResult, [MarshalAs(UnmanagedType.IUnknown)] out object? activatedInterface);
     }
 
@@ -1107,18 +1129,18 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioClientLoopback
     {
-        int Initialize(AudioClientShareMode shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, ref WAVEFORMATEX pFormat, IntPtr audioSessionGuid);
-        int GetBufferSize(out uint numBufferFrames);
-        int GetStreamLatency(out long hnsLatency);
-        int GetCurrentPadding(out uint numPaddingFrames);
-        int IsFormatSupported(AudioClientShareMode shareMode, ref WAVEFORMATEX pFormat, out IntPtr closestMatch);
-        int GetMixFormat(out IntPtr deviceFormat);
-        int GetDevicePeriod(out long defaultDevicePeriod, out long minimumDevicePeriod);
-        int Start();
-        int Stop();
-        int Reset();
-        int SetEventHandle(IntPtr eventHandle);
-        int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? service);
+        [PreserveSig] int Initialize(AudioClientShareMode shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, ref WAVEFORMATEX pFormat, IntPtr audioSessionGuid);
+        [PreserveSig] int GetBufferSize(out uint numBufferFrames);
+        [PreserveSig] int GetStreamLatency(out long hnsLatency);
+        [PreserveSig] int GetCurrentPadding(out uint numPaddingFrames);
+        [PreserveSig] int IsFormatSupported(AudioClientShareMode shareMode, ref WAVEFORMATEX pFormat, out IntPtr closestMatch);
+        [PreserveSig] int GetMixFormat(out IntPtr deviceFormat);
+        [PreserveSig] int GetDevicePeriod(out long defaultDevicePeriod, out long minimumDevicePeriod);
+        [PreserveSig] int Start();
+        [PreserveSig] int Stop();
+        [PreserveSig] int Reset();
+        [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+        [PreserveSig] int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? service);
     }
 
     [ComImport]
@@ -1126,9 +1148,9 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioCaptureClient
     {
-        int GetBuffer(out IntPtr data, out uint numFrames, out uint bufferFlags, out ulong devicePosition, out ulong qpcPosition);
-        int ReleaseBuffer(uint numFrames);
-        int GetNextPacketSize(out uint packetLength);
+        [PreserveSig] int GetBuffer(out IntPtr data, out uint numFrames, out uint bufferFlags, out ulong devicePosition, out ulong qpcPosition);
+        [PreserveSig] int ReleaseBuffer(uint numFrames);
+        [PreserveSig] int GetNextPacketSize(out uint packetLength);
     }
 
     [ComImport]
@@ -1136,8 +1158,8 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator
     {
-        int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
-        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice? endpoint);
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice? endpoint);
     }
 
     [ComImport]
@@ -1145,7 +1167,7 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDevice
     {
-        int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object? ppInterface);
+        [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object? ppInterface);
     }
 
     [ComImport]
@@ -1153,7 +1175,7 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioMeterInformation
     {
-        int GetPeakValue(out float pfPeak);
+        [PreserveSig] int GetPeakValue(out float pfPeak);
     }
 
     [ComImport]
@@ -1161,13 +1183,13 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioSessionManager2
     {
-        int GetAudioSessionControl(ref Guid audioSessionGuid, int streamFlags, out IntPtr sessionControl);
-        int GetSimpleAudioVolume(ref Guid audioSessionGuid, int streamFlags, out IntPtr audioVolume);
-        int GetSessionEnumerator(out IAudioSessionEnumerator? sessionEnum);
-        int RegisterSessionNotification(IntPtr notification);
-        int UnregisterSessionNotification(IntPtr notification);
-        int RegisterDuckNotification(string sessionId, IntPtr notification);
-        int UnregisterDuckNotification(IntPtr notification);
+        [PreserveSig] int GetAudioSessionControl(ref Guid audioSessionGuid, int streamFlags, out IntPtr sessionControl);
+        [PreserveSig] int GetSimpleAudioVolume(ref Guid audioSessionGuid, int streamFlags, out IntPtr audioVolume);
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator? sessionEnum);
+        [PreserveSig] int RegisterSessionNotification(IntPtr notification);
+        [PreserveSig] int UnregisterSessionNotification(IntPtr notification);
+        [PreserveSig] int RegisterDuckNotification([MarshalAs(UnmanagedType.LPWStr)] string sessionId, IntPtr notification);
+        [PreserveSig] int UnregisterDuckNotification(IntPtr notification);
     }
 
     [ComImport]
@@ -1175,29 +1197,29 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioSessionEnumerator
     {
-        int GetCount(out int count);
-        int GetSession(int index, out IAudioSessionControl? session);
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, out IAudioSessionControl? session);
     }
 
     [ComImport]
-    [Guid("BFB7FF88-2799-4FC9-81FE-54DC73F197D5")]
+    [Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioSessionControl2
     {
-        int GetState(out int state);
-        int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string displayName);
-        int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string displayName, ref Guid eventContext);
-        int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string iconPath);
-        int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string iconPath, ref Guid eventContext);
-        int GetGroupingParam(out Guid groupingParam);
-        int SetGroupingParam(ref Guid groupingParam, ref Guid eventContext);
-        int RegisterAudioSessionNotification(IntPtr notification);
-        int UnregisterAudioSessionNotification(IntPtr notification);
-        int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string sessionId);
-        int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string instanceId);
-        int GetProcessId(out int processId);
-        int IsSystemSoundsSession();
-        int SetDuckingPreference(bool optOut);
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string displayName);
+        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string displayName, ref Guid eventContext);
+        [PreserveSig] int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string iconPath);
+        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string iconPath, ref Guid eventContext);
+        [PreserveSig] int GetGroupingParam(out Guid groupingParam);
+        [PreserveSig] int SetGroupingParam(ref Guid groupingParam, ref Guid eventContext);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr notification);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr notification);
+        [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string sessionId);
+        [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string instanceId);
+        [PreserveSig] int GetProcessId(out int processId);
+        [PreserveSig] int IsSystemSoundsSession();
+        [PreserveSig] int SetDuckingPreference(bool optOut);
     }
 
     [ComImport]
@@ -1205,15 +1227,15 @@ public sealed class AudioMeterService : IDisposable
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioSessionControl
     {
-        int GetState(out int state);
-        int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string displayName);
-        int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string displayName, ref Guid eventContext);
-        int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string iconPath);
-        int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string iconPath, ref Guid eventContext);
-        int GetGroupingParam(out Guid groupingParam);
-        int SetGroupingParam(ref Guid groupingParam, ref Guid eventContext);
-        int RegisterAudioSessionNotification(IntPtr notification);
-        int UnregisterAudioSessionNotification(IntPtr notification);
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string displayName);
+        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string displayName, ref Guid eventContext);
+        [PreserveSig] int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string iconPath);
+        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string iconPath, ref Guid eventContext);
+        [PreserveSig] int GetGroupingParam(out Guid groupingParam);
+        [PreserveSig] int SetGroupingParam(ref Guid groupingParam, ref Guid eventContext);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr notification);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr notification);
     }
 
     // ---- Value types ----

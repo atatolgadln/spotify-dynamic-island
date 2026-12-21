@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (semver, e.g. 1.0.6)'
+        description: 'Release version (semver, e.g. 1.0.7)'
         required: false
-        default: '1.0.6'
+        default: '1.0.7'
         type: string
 
 permissions:

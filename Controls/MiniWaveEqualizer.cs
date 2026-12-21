@@ -7,16 +7,25 @@ using SpotifyDynamicIsland.Services;
 namespace SpotifyDynamicIsland.Controls;
 
 /// <summary>
-/// Compact audio-reactive liquid glass ocean wave equalizer for the collapsed pill.
-/// Matches the exact "flat bottom baseline + liquid glass ocean wave on top" visual design of WavySeekBar.
-/// Designed for ~24x14 DIPs with ~1.5-2 organic wave crests visible across the mini strip.
+/// Compact audio-reactive luminous aurora wave equalizer for the collapsed pill.
+/// Matches the exact 3-layer HSL luminous aurora wave visual design of WavySeekBar:
+/// deep/warm(+22)/highlight(+8) vertical gradient layers under a smooth arch + SmoothStep
+/// envelope pinched at both ends, 3 layered aurora swells drifting at different speeds/phases,
+/// a solid vivid played pill along the bottom baseline drawn over the wave foot, NO hard crest
+/// stroke pen, 16ms 60fps DispatcherTimer, and a smooth energy collapse to a flat pill on pause.
+/// Designed for ~24x14 DIPs with 1-2 smooth aurora hills.
 /// </summary>
 public sealed class MiniWaveEqualizer : FrameworkElement
 {
+    // Scaled constants for a ~24x14 DIP strip.
+    private const double TrackHeight = 2.2;
+    private const double TrackRadius = TrackHeight * 0.5;
+    private const double MaxWaveHeight = 9.5;
     private const double WaveSampleStep = 1.0;
     private const int HistorySize = 32;
 
     private static readonly Brush DefaultAccentBrush = CreateFrozenBrush(255, 0x1D, 0xB9, 0x54);
+    private static readonly Color DefaultAccentColor = Color.FromRgb(0x1D, 0xB9, 0x54);
 
     public static readonly DependencyProperty IsPlayingProperty = DependencyProperty.Register(
         nameof(IsPlaying),
@@ -39,11 +48,15 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     private int _historyHead;
     private double _envMin = 0.0;
     private double _envMax = 0.25;
-    private Brush _waveFillBrush;
-    private Brush _waveBackFillBrush;
-    private Pen _crestHighlightPen;
     private double _phase;
-    private double _amplitude;
+    private double _energy; // 0..1 smoothed aurora energy (drives wave height)
+    private double _swell;  // 0..1 smoothed slow swell modulation
+
+    // Aurora palette / brushes derived from AccentBrush
+    private Brush _waveLayer1Brush;
+    private Brush _waveLayer2Brush;
+    private Brush _waveLayer3Brush;
+    private Brush _playedBaseBrush;
 
     public MiniWaveEqualizer()
     {
@@ -51,11 +64,12 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         Width = 24;
         Height = 14;
 
-        (_waveFillBrush, _waveBackFillBrush, _crestHighlightPen) = CreateGlassWaveResources(DefaultAccentBrush);
+        (_waveLayer1Brush, _waveLayer2Brush, _waveLayer3Brush, _playedBaseBrush) =
+            CreateAuroraResources(DefaultAccentBrush);
 
         _timer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = TimeSpan.FromMilliseconds(33)
+            Interval = TimeSpan.FromMilliseconds(16)
         };
         _timer.Tick += OnTimerTick;
 
@@ -86,140 +100,165 @@ public sealed class MiniWaveEqualizer : FrameworkElement
             return;
         }
 
-        // Compact bounds for ~24x14 DIPs
-        double bottomY = height - 1.5;
-        double baseTopY = bottomY - 2.5;
+        // Transparent hit-test surface covering the whole strip.
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, width, height));
+
+        // Scaled layout for ~24x14 DIPs.
+        double baselineTopY = Math.Max(TrackRadius, height - 2.6);
         double padX = 1.0;
         double startX = padX;
         double endX = Math.Max(startX + 1.0, width - padX);
         double playedLen = endX - startX;
 
-        // Calm flat rounded glass pill when paused/quiet
-        bool hasWave = _amplitude >= 0.05 || IsPlaying;
+        double waveAmp = Math.Clamp(_energy, 0.0, 1.0) * MaxWaveHeight;
 
-        if (!hasWave)
+        if (waveAmp > 0.35)
         {
-            dc.DrawRoundedRectangle(
-                _waveFillBrush,
-                null,
-                new Rect(startX, baseTopY, playedLen, 2.5),
-                1.25,
-                1.25);
-
-            // Subtle specular highlight along the top edge
-            dc.DrawLine(_crestHighlightPen, new Point(startX + 1.5, baseTopY + 0.4), new Point(endX - 1.5, baseTopY + 0.4));
+            DrawAuroraLayers(dc, startX, endX, playedLen, baselineTopY, waveAmp);
         }
-        else
-        {
-            // Back secondary translucent wave for liquid-glass depth
-            StreamGeometry backWave = BuildOceanFillGeometry(startX, endX, playedLen, bottomY, baseTopY, phaseOffset: 1.5, freqScale: 0.80, ampScale: 0.82);
-            dc.DrawGeometry(_waveBackFillBrush, null, backWave);
 
-            // Front primary colored-glass ocean wave body (flat bottom, wavy top)
-            StreamGeometry frontWave = BuildOceanFillGeometry(startX, endX, playedLen, bottomY, baseTopY, phaseOffset: 0.0, freqScale: 1.0, ampScale: 1.0);
-            dc.DrawGeometry(_waveFillBrush, null, frontWave);
-
-            // Specular glass highlight along the top wave crest
-            StreamGeometry crestLine = BuildOceanCrestGeometry(startX, endX, playedLen, baseTopY);
-            dc.DrawGeometry(null, _crestHighlightPen, crestLine);
-        }
+        // Solid vivid played base pill on the baseline (drawn over the wave foot for a crisp floor).
+        dc.DrawRoundedRectangle(
+            _playedBaseBrush,
+            null,
+            new Rect(startX, baselineTopY, playedLen, TrackHeight),
+            TrackRadius,
+            TrackRadius);
     }
 
-    private StreamGeometry BuildOceanFillGeometry(
-        double startX,
-        double playedEnd,
-        double playedLen,
-        double bottomY,
-        double baseTopY,
-        double phaseOffset,
-        double freqScale,
-        double ampScale)
+    private void DrawAuroraLayers(
+        DrawingContext dc, double x0, double x1, double len, double baselineTopY, double waveAmp)
     {
+        // Layer 1 (back): deepest, broadest saturated accent hill, slowest drift.
+        StreamGeometry back = BuildAuroraGeometry(
+            x0, x1, len, baselineTopY, waveAmp * 1.0,
+            phaseOffset: 0.0, phaseSpeed: 0.65, cyclesA: 1.10, cyclesB: 1.80, swellBias: 0.20);
+        dc.DrawGeometry(_waveLayer1Brush, null, back);
+
+        // Layer 2 (mid): hue-shifted warm-bright luminous hill, slightly faster & offset phase.
+        StreamGeometry mid = BuildAuroraGeometry(
+            x0, x1, len, baselineTopY, waveAmp * 0.90,
+            phaseOffset: 1.75, phaseSpeed: 0.95, cyclesA: 1.50, cyclesB: 2.25, swellBias: 0.35);
+        dc.DrawGeometry(_waveLayer2Brush, null, mid);
+
+        // Layer 3 (front): sleek, narrow pastel highlight core drifting fastest.
+        StreamGeometry front = BuildAuroraGeometry(
+            x0, x1, len, baselineTopY, waveAmp * 0.64,
+            phaseOffset: 3.35, phaseSpeed: 1.30, cyclesA: 1.80, cyclesB: 2.60, swellBias: 0.50);
+        dc.DrawGeometry(_waveLayer3Brush, null, front);
+    }
+
+    private StreamGeometry BuildAuroraGeometry(
+        double x0,
+        double x1,
+        double len,
+        double baselineTopY,
+        double amp,
+        double phaseOffset,
+        double phaseSpeed,
+        double cyclesA,
+        double cyclesB,
+        double swellBias)
+    {
+        double baseY = baselineTopY + 0.5;
         var geometry = new StreamGeometry();
         using (StreamGeometryContext ctx = geometry.Open())
         {
-            ctx.BeginFigure(new Point(startX, bottomY), isFilled: true, isClosed: true);
-            ctx.LineTo(new Point(startX, SampleOceanCrestY(startX, startX, playedEnd, playedLen, baseTopY, phaseOffset, freqScale, ampScale)), isStroked: false, isSmoothJoin: false);
+            ctx.BeginFigure(new Point(x0, baseY), isFilled: true, isClosed: true);
 
-            for (double x = startX + WaveSampleStep; x < playedEnd; x += WaveSampleStep)
+            double yStart = SampleAuroraCrest(0.0, baselineTopY, amp, phaseOffset, phaseSpeed, cyclesA, cyclesB, swellBias);
+            ctx.LineTo(new Point(x0, yStart), isStroked: false, isSmoothJoin: false);
+
+            for (double x = x0 + WaveSampleStep; x < x1; x += WaveSampleStep)
             {
-                double y = SampleOceanCrestY(x, startX, playedEnd, playedLen, baseTopY, phaseOffset, freqScale, ampScale);
+                double t = (x - x0) / len;
+                double y = SampleAuroraCrest(t, baselineTopY, amp, phaseOffset, phaseSpeed, cyclesA, cyclesB, swellBias);
                 ctx.LineTo(new Point(x, y), isStroked: false, isSmoothJoin: true);
             }
 
-            ctx.LineTo(new Point(playedEnd, SampleOceanCrestY(playedEnd, startX, playedEnd, playedLen, baseTopY, phaseOffset, freqScale, ampScale)), isStroked: false, isSmoothJoin: true);
-            ctx.LineTo(new Point(playedEnd, bottomY), isStroked: false, isSmoothJoin: false);
+            double yEnd = SampleAuroraCrest(1.0, baselineTopY, amp, phaseOffset, phaseSpeed, cyclesA, cyclesB, swellBias);
+            ctx.LineTo(new Point(x1, yEnd), isStroked: false, isSmoothJoin: true);
+            ctx.LineTo(new Point(x1, baseY), isStroked: false, isSmoothJoin: false);
         }
+
         geometry.Freeze();
         return geometry;
     }
 
-    private StreamGeometry BuildOceanCrestGeometry(double startX, double playedEnd, double playedLen, double baseTopY)
-    {
-        var geometry = new StreamGeometry();
-        using (StreamGeometryContext ctx = geometry.Open())
-        {
-            ctx.BeginFigure(new Point(startX, SampleOceanCrestY(startX, startX, playedEnd, playedLen, baseTopY, 0.0, 1.0, 1.0)), isFilled: false, isClosed: false);
-
-            for (double x = startX + WaveSampleStep; x < playedEnd; x += WaveSampleStep)
-            {
-                double y = SampleOceanCrestY(x, startX, playedEnd, playedLen, baseTopY, 0.0, 1.0, 1.0);
-                ctx.LineTo(new Point(x, y), isStroked: true, isSmoothJoin: true);
-            }
-
-            ctx.LineTo(new Point(playedEnd, SampleOceanCrestY(playedEnd, startX, playedEnd, playedLen, baseTopY, 0.0, 1.0, 1.0)), isStroked: true, isSmoothJoin: true);
-        }
-        geometry.Freeze();
-        return geometry;
-    }
-
-    private double SampleOceanCrestY(
-        double x,
-        double startX,
-        double playedEnd,
-        double playedLen,
-        double baseTopY,
+    /// <summary>
+    /// Computes the aurora crest Y at normalized position <paramref name="t"/> (0..1 across the played bar).
+    /// Broad low-frequency swells under a smooth arch envelope pinched to zero at both ends.
+    /// Tuned for ~24px width so 1-2 smooth aurora hills are clearly visible.
+    /// </summary>
+    private double SampleAuroraCrest(
+        double t,
+        double baselineTopY,
+        double amp,
         double phaseOffset,
-        double freqScale,
-        double ampScale)
+        double phaseSpeed,
+        double cyclesA,
+        double cyclesB,
+        double swellBias)
     {
-        double distFromThumb = playedEnd - x;
-        double age = distFromThumb / 5.5;
+        double tc = Math.Clamp(t, 0.0, 1.0);
+
+        // Smooth arch/bell envelope: 0 at both endpoints, broad luminous belly in the interior.
+        double arch = Math.Pow(Math.Sin(Math.PI * tc), 1.35);
+        // Mild endpoint taper so the very tips stay smooth even on very short bars.
+        double edge = SmoothStep(0.0, 0.06, tc) * SmoothStep(0.0, 0.06, 1.0 - tc);
+        double envelope = arch * (0.55 + 0.45 * edge);
+
+        // Traveling low-frequency swell: only ~1-3 broad hills across the played width.
+        double waveAAngle = (tc * Math.PI * 2.0 * cyclesA) - (_phase * phaseSpeed) + phaseOffset;
+        double waveBAngle = (tc * Math.PI * 2.0 * cyclesB) - (_phase * phaseSpeed * 1.27) + (phaseOffset * 1.6);
+        double swell = 0.62 + 0.38 * ((0.64 * Math.Sin(waveAAngle)) + (0.36 * Math.Sin(waveBAngle)));
+
+        // Gentle spatial breathing so the wave never freezes into a static ripple.
+        double breathing = 0.90 + (0.10 * Math.Sin((_phase * 0.8) + (tc * Math.PI * 2.0) + (swellBias * 3.0)));
+
+        // Subtle per-position audio history modulation (smoothly interpolated, low weight).
+        double historyMod = 0.86 + (0.14 * SampleHistory(tc));
+
+        double lift = amp * envelope * Math.Max(0.15, swell) * breathing * historyMod;
+        if (lift < 0.0)
+        {
+            lift = 0.0;
+        }
+
+        const double minY = 1.2; // keep 1.2px headroom inside the control
+        return Math.Max(minY, baselineTopY - lift);
+    }
+
+    private static double SmoothStep(double edge0, double edge1, double x)
+    {
+        if (edge1 <= edge0)
+        {
+            return x <= edge0 ? 0.0 : 1.0;
+        }
+        double t = Math.Clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    private double SampleHistory(double t)
+    {
+        // Reads the smoothed energy history from the thumb end backwards, spatially keyed by t.
+        double age = (1.0 - t) * (HistorySize - 1);
         int idx0 = (int)age;
         if (idx0 >= HistorySize - 1)
         {
             idx0 = HistorySize - 2;
         }
-        double frac = Math.Clamp(age - idx0, 0.0, 1.0);
-
+        double frac = age - idx0;
         int ring0 = (_historyHead - idx0 + HistorySize * 2) % HistorySize;
         int ring1 = (_historyHead - (idx0 + 1) + HistorySize * 2) % HistorySize;
-        double localAmp = _history[ring0] + (_history[ring1] - _history[ring0]) * frac;
-
-        // Gentle horizontal edge taper so the wave rises smoothly out of the flat baseline at both ends
-        double edgeTaper = 1.0;
-        if (playedLen > 8.0)
-        {
-            double fromStart = Math.Clamp((x - startX) / 3.5, 0.0, 1.0);
-            double fromEnd = Math.Clamp((playedEnd - x) / 3.5, 0.0, 1.0);
-            edgeTaper = Math.Min(fromStart, fromEnd);
-        }
-
-        // Organic ocean swell: rises upward (0..1) from the flat baseline using two gentle harmonics
-        // Tuned for 24px width so ~1.5-2 organic wave crests are clearly visible
-        double swell1 = (Math.Sin((x * 0.32 * freqScale) - _phase + phaseOffset) + 1.0) * 0.5;
-        double swell2 = (Math.Sin((x * 0.58 * freqScale) - (_phase * 1.45) + phaseOffset * 1.7) + 1.0) * 0.5;
-        double swell = (swell1 * 0.65) + (swell2 * 0.35);
-
-        double lift = (1.0 + localAmp * 1.85) * swell * ampScale * edgeTaper;
-        return Math.Max(1.0, baseTopY - lift);
+        return _history[ring0] + (_history[ring1] - _history[ring0]) * frac;
     }
 
     private void OnTimerTick(object? sender, EventArgs e)
     {
         if (!IsVisible)
         {
-            _amplitude = 0.0;
+            _energy = 0.0;
             _timer.Stop();
             return;
         }
@@ -237,43 +276,52 @@ public sealed class MiniWaveEqualizer : FrameworkElement
             }
             else
             {
-                // Auto-gain envelope: adapts to any system volume or mastered loudness
-                // so beat kicks and quiet moments create strong, organic contrast.
+                // Auto-gain envelope: adapts to any system volume or mastered loudness so beat kicks
+                // and quiet passages create strong contrast.
                 _envMax = peak > _envMax ? peak : _envMax + (peak - _envMax) * 0.025;
                 _envMin = peak < _envMin ? peak : _envMin + (peak - _envMin) * 0.04;
                 double span = Math.Max(0.06, _envMax - _envMin);
                 double raw = Math.Clamp((peak - _envMin) / span, 0.0, 1.0);
-                // Punchy curve: quiet parts stay low, beats pop cleanly
                 normalized = Math.Pow(raw, 1.35);
             }
 
-            double target = normalized * 4.4;
-            double lerp = target > _amplitude ? 0.55 : 0.22;
-            _amplitude += (target - _amplitude) * lerp;
+            // Quiet passages keep a gentle breathing swell; beat kicks drive the aurora up toward the crest.
+            double floor = 0.20 + (0.05 * (0.5 + (0.5 * Math.Sin(_phase * 0.45))));
+            double targetEnergy = floor + (normalized * (1.0 - floor));
+            double lerp = targetEnergy > _energy ? 0.20 : 0.10;
+            _energy += (targetEnergy - _energy) * lerp;
+
+            // Slow swell modulation (0..1) for organic phase speed.
+            _swell += (normalized - _swell) * 0.10;
 
             _historyHead = (_historyHead + 1) % HistorySize;
-            _history[_historyHead] = _amplitude;
+            _history[_historyHead] = Math.Clamp(_energy, 0.0, 1.0);
 
-            _phase += 0.11 + (normalized * 0.14);
+            _phase += 0.052 + (_swell * 0.070);
         }
         else
         {
-            _amplitude += (0.0 - _amplitude) * 0.22;
+            // Smooth energy collapse to a flat pill when paused.
+            _energy += (0.0 - _energy) * 0.14;
+            _swell += (0.0 - _swell) * 0.14;
             _historyHead = (_historyHead + 1) % HistorySize;
-            _history[_historyHead] = _amplitude;
-            _phase += 0.056; // WavePhaseStep * 0.4 equivalent
+            _history[_historyHead] = Math.Clamp(_energy, 0.0, 1.0);
+            _phase += 0.022;
+
+            if (_energy < 0.006)
+            {
+                _energy = 0.0;
+                _swell = 0.0;
+                Array.Clear(_history);
+                _timer.Stop();
+                InvalidateVisual();
+                return;
+            }
         }
 
-        if (_phase > Math.PI * 200.0)
+        if (_phase > Math.PI * 400.0)
         {
             _phase %= Math.PI * 2.0;
-        }
-
-        if (!IsPlaying && _amplitude < 0.05)
-        {
-            _amplitude = 0.0;
-            Array.Clear(_history);
-            _timer.Stop();
         }
 
         InvalidateVisual();
@@ -283,7 +331,8 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     {
         if (!IsVisible)
         {
-            _amplitude = 0.0;
+            _energy = 0.0;
+            _swell = 0.0;
             _timer.Stop();
             return;
         }
@@ -293,25 +342,40 @@ public sealed class MiniWaveEqualizer : FrameworkElement
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        _amplitude = 0.0;
+        _energy = 0.0;
+        _swell = 0.0;
         _timer.Stop();
         _audioMeter.Dispose();
     }
 
     private void UpdateAnimationState()
     {
-        if (IsPlaying && IsVisible)
+        if (!IsVisible)
+        {
+            _energy = 0.0;
+            _swell = 0.0;
+            _timer.Stop();
+            return;
+        }
+
+        if (IsPlaying)
         {
             if (!_timer.IsEnabled)
             {
                 _timer.Start();
             }
         }
-        else if (!IsVisible || _amplitude < 0.05)
+        else if (_energy < 0.006)
         {
-            _amplitude = 0.0;
+            _energy = 0.0;
+            _swell = 0.0;
             _timer.Stop();
             InvalidateVisual();
+        }
+        else if (!_timer.IsEnabled)
+        {
+            // Keep animating the smooth collapse back to a flat baseline after pausing.
+            _timer.Start();
         }
     }
 
@@ -324,53 +388,140 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     {
         var eq = (MiniWaveEqualizer)d;
         Brush brush = (e.NewValue as Brush) ?? DefaultAccentBrush;
-        (eq._waveFillBrush, eq._waveBackFillBrush, eq._crestHighlightPen) = CreateGlassWaveResources(brush);
+        (eq._waveLayer1Brush, eq._waveLayer2Brush, eq._waveLayer3Brush, eq._playedBaseBrush) =
+            CreateAuroraResources(brush);
         eq.InvalidateVisual();
     }
 
-    private static (Brush frontFill, Brush backFill, Pen crestPen) CreateGlassWaveResources(Brush accentBrush)
+    /// <summary>
+    /// Derives the 3-tone luminous aurora palette from the accent brush using HSL conversion:
+    /// Layer 1 = deep saturated accent, Layer 2 = hue-shifted warm-bright, Layer 3 = pastel highlight.
+    /// </summary>
+    private static (Brush layer1, Brush layer2, Brush layer3, Brush playedBase) CreateAuroraResources(Brush accentBrush)
     {
-        Color c = accentBrush is SolidColorBrush sb ? sb.Color : Color.FromRgb(0x1D, 0xB9, 0x54);
+        Color c = ResolveColor(accentBrush);
 
-        var front = new LinearGradientBrush(
-            new GradientStopCollection
-            {
-                new GradientStop(Color.FromArgb(0xCC, c.R, c.G, c.B), 0.0),
-                new GradientStop(Color.FromArgb(0x66, c.R, c.G, c.B), 0.58),
-                new GradientStop(Color.FromArgb(0x2E, c.R, c.G, c.B), 1.0),
-            },
-            new Point(0, 0),
-            new Point(0, 1));
-        front.Freeze();
+        RgbToHsl(c, out double h, out double s, out double l);
 
-        var back = new LinearGradientBrush(
-            new GradientStopCollection
-            {
-                new GradientStop(Color.FromArgb(0x52, c.R, c.G, c.B), 0.0),
-                new GradientStop(Color.FromArgb(0x16, c.R, c.G, c.B), 1.0),
-            },
-            new Point(0, 0),
-            new Point(0, 1));
-        back.Freeze();
+        // Layer 1: deep, saturated accent.
+        Color deep = HslToRgb(h, Math.Clamp(s * 1.18, 0.0, 1.0), Math.Clamp(l * 0.90, 0.0, 1.0));
 
-        // Brightened specular glass edge along the wave crest
-        Color crestColor = Color.FromArgb(
-            0xEB,
-            (byte)Math.Min(255, c.R + 70),
-            (byte)Math.Min(255, c.G + 70),
-            (byte)Math.Min(255, c.B + 70));
-        var crestBrush = new SolidColorBrush(crestColor);
-        crestBrush.Freeze();
+        // Layer 2: hue-shifted (~+22 deg toward warm gold / analogous bright), lightened.
+        Color warm = HslToRgb(h + 22.0, Math.Clamp(s * 1.08, 0.0, 1.0), Math.Clamp(l + 0.14, 0.0, 0.82));
 
-        var crestPen = new Pen(crestBrush, 1.2)
+        // Layer 3: strongly lightened pastel-white highlight.
+        Color highlight = HslToRgb(h + 8.0, Math.Clamp(s * 0.72, 0.0, 1.0), Math.Clamp(l + 0.34, 0.0, 0.93));
+
+        Brush layer1 = CreateVerticalGradient(
+            Color.FromArgb(0xD0, deep.R, deep.G, deep.B),
+            Color.FromArgb(0x86, deep.R, deep.G, deep.B),
+            Color.FromArgb(0x45, deep.R, deep.G, deep.B));
+
+        Brush layer2 = CreateVerticalGradient(
+            Color.FromArgb(0xD6, warm.R, warm.G, warm.B),
+            Color.FromArgb(0x7C, warm.R, warm.G, warm.B),
+            Color.FromArgb(0x30, warm.R, warm.G, warm.B));
+
+        Brush layer3 = CreateVerticalGradient(
+            Color.FromArgb(0xB0, highlight.R, highlight.G, highlight.B),
+            Color.FromArgb(0x4E, highlight.R, highlight.G, highlight.B),
+            Color.FromArgb(0x12, highlight.R, highlight.G, highlight.B));
+
+        Brush playedBase = CreateFrozenBrush(0xFF, deep.R, deep.G, deep.B);
+
+        return (layer1, layer2, layer3, playedBase);
+    }
+
+    private static Color ResolveColor(Brush brush)
+    {
+        if (brush is SolidColorBrush scb)
         {
-            StartLineCap = PenLineCap.Round,
-            EndLineCap = PenLineCap.Round,
-            LineJoin = PenLineJoin.Round,
-        };
-        crestPen.Freeze();
+            return scb.Color;
+        }
+        if (brush is GradientBrush gb && gb.GradientStops.Count > 0)
+        {
+            return gb.GradientStops[gb.GradientStops.Count / 2].Color;
+        }
+        return DefaultAccentColor;
+    }
 
-        return (front, back, crestPen);
+    private static LinearGradientBrush CreateVerticalGradient(Color top, Color mid, Color bottom)
+    {
+        var brush = new LinearGradientBrush(
+            new GradientStopCollection
+            {
+                new GradientStop(top, 0.0),
+                new GradientStop(mid, 0.52),
+                new GradientStop(bottom, 1.0),
+            },
+            new Point(0, 0),
+            new Point(0, 1));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static void RgbToHsl(Color c, out double h, out double s, out double l)
+    {
+        double r = c.R / 255.0;
+        double g = c.G / 255.0;
+        double b = c.B / 255.0;
+
+        double max = Math.Max(r, Math.Max(g, b));
+        double min = Math.Min(r, Math.Min(g, b));
+        double delta = max - min;
+
+        l = (max + min) * 0.5;
+
+        if (delta < 1e-6)
+        {
+            h = 0.0;
+            s = 0.0;
+            return;
+        }
+
+        s = delta / (1.0 - Math.Abs((2.0 * l) - 1.0));
+
+        if (max == r)
+        {
+            h = 60.0 * (((g - b) / delta) % 6.0);
+        }
+        else if (max == g)
+        {
+            h = 60.0 * (((b - r) / delta) + 2.0);
+        }
+        else
+        {
+            h = 60.0 * (((r - g) / delta) + 4.0);
+        }
+
+        if (h < 0.0)
+        {
+            h += 360.0;
+        }
+    }
+
+    private static Color HslToRgb(double h, double s, double l)
+    {
+        h = ((h % 360.0) + 360.0) % 360.0;
+        s = Math.Clamp(s, 0.0, 1.0);
+        l = Math.Clamp(l, 0.0, 1.0);
+
+        double c = (1.0 - Math.Abs((2.0 * l) - 1.0)) * s;
+        double x = c * (1.0 - Math.Abs(((h / 60.0) % 2.0) - 1.0));
+        double m = l - (c * 0.5);
+
+        double r, g, b;
+        if (h < 60.0) { r = c; g = x; b = 0.0; }
+        else if (h < 120.0) { r = x; g = c; b = 0.0; }
+        else if (h < 180.0) { r = 0.0; g = c; b = x; }
+        else if (h < 240.0) { r = 0.0; g = x; b = c; }
+        else if (h < 300.0) { r = x; g = 0.0; b = c; }
+        else { r = c; g = 0.0; b = x; }
+
+        return Color.FromRgb(
+            (byte)Math.Round(Math.Clamp(r + m, 0.0, 1.0) * 255.0),
+            (byte)Math.Round(Math.Clamp(g + m, 0.0, 1.0) * 255.0),
+            (byte)Math.Round(Math.Clamp(b + m, 0.0, 1.0) * 255.0));
     }
 
     private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)

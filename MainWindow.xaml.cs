@@ -24,13 +24,13 @@ namespace SpotifyDynamicIsland
     public partial class MainWindow : Window
     {
         // ---- Geometry -------------------------------------------------------
-        private const double CanvasWidth = 560;
+        private const double CanvasWidth = 720;
         private const double CanvasHeight = 238;
         private const double TopMarginDip = 8;
 
         private const double CollapsedWidth = 188;
         private const double CollapsedMinWidth = 128;
-        private const double CollapsedMaxWidth = 520;
+        private const double CollapsedMaxWidth = 680;
         private const double CollapsedHeight = 30;
         private const double CollapsedCorner = 15;
 
@@ -66,6 +66,17 @@ namespace SpotifyDynamicIsland
         private const long SessionWheelDebounceMs = 180;
         private const double BaseCollapsedWidth = 80.0;
         private const double MultiSessionWidthBonus = 12.0;
+
+        // ---- Collapsed label marquee (only when a lyric still exceeds the max pill) ----
+        private const double CollapsedTextSafetyMargin = 4.0;
+        private const double MarqueeOverflowThreshold = 1.5;
+        private const double MarqueeEndGap = 8.0;
+        private const double MarqueeScrollPixelsPerSecond = 42.0;
+        private static readonly TimeSpan MarqueeStartHold = TimeSpan.FromSeconds(0.65);
+        private static readonly TimeSpan MarqueeMinScroll = TimeSpan.FromSeconds(1.5);
+        private static readonly TimeSpan MarqueeMaxScroll = TimeSpan.FromSeconds(8.0);
+        private static readonly TimeSpan MarqueeEndHold = TimeSpan.FromSeconds(0.9);
+        private static readonly TimeSpan MarqueeReturnDuration = TimeSpan.FromSeconds(0.6);
 
         // ---- Performance: polling timer runs ONLY while playing ---------------
         private const double TimerIntervalMs = 150;
@@ -244,6 +255,8 @@ namespace SpotifyDynamicIsland
                 CollapsePill();
             }
 
+            StopCollapsedMarquee(CollapsedTextSlotA);
+            StopCollapsedMarquee(CollapsedTextSlotB);
             TopEdgeTrigger.Visibility = Visibility.Visible;
             Pill.IsHitTestVisible = false;
             AnimatePillDock(show: false);
@@ -260,6 +273,7 @@ namespace SpotifyDynamicIsland
             _isDockedHidden = false;
             _isPeeking = false;
             _autoHiddenByPause = false;
+            ResumeCollapsedMarquee();
             TopEdgeTrigger.Visibility = Visibility.Collapsed;
             Pill.IsHitTestVisible = true;
 
@@ -284,6 +298,7 @@ namespace SpotifyDynamicIsland
 
             CancelCollapseTimer();
             _isPeeking = true;
+            ResumeCollapsedMarquee();
             Pill.IsHitTestVisible = true;
             AnimatePillDock(show: true);
             UpdateProgress(force: true);
@@ -389,6 +404,10 @@ namespace SpotifyDynamicIsland
                 CurrentLyricB.BeginAnimation(OpacityProperty, null);
                 CollapsedTextA.BeginAnimation(OpacityProperty, null);
                 CollapsedTextB.BeginAnimation(OpacityProperty, null);
+                CollapsedTextSlotA.BeginAnimation(OpacityProperty, null);
+                CollapsedTextSlotB.BeginAnimation(OpacityProperty, null);
+                StopCollapsedMarquee(CollapsedTextSlotA);
+                StopCollapsedMarquee(CollapsedTextSlotB);
 
                 // Session-switch animations
                 ExpandedSwitchTranslate.BeginAnimation(TranslateTransform.XProperty, null);
@@ -938,20 +957,24 @@ namespace SpotifyDynamicIsland
             _lastCollapsedText = text;
             _collapsedSlotShowsA = !_collapsedSlotShowsA;
 
+            StackPanel outgoingSlot = _collapsedSlotShowsA ? CollapsedTextSlotB : CollapsedTextSlotA;
+            StackPanel incomingSlot = _collapsedSlotShowsA ? CollapsedTextSlotA : CollapsedTextSlotB;
             TextBlock outgoing = _collapsedSlotShowsA ? CollapsedTextB : CollapsedTextA;
             TextBlock incoming = _collapsedSlotShowsA ? CollapsedTextA : CollapsedTextB;
 
-            outgoing.BeginAnimation(OpacityProperty, null);
-            incoming.BeginAnimation(OpacityProperty, null);
+            outgoingSlot.BeginAnimation(OpacityProperty, null);
+            incomingSlot.BeginAnimation(OpacityProperty, null);
 
             incoming.Text = text;
-            incoming.Opacity = 0;
+            PrepareCollapsedSlot(incomingSlot, text);
+            incomingSlot.Opacity = 0;
 
             if (!animate)
             {
-                outgoing.Opacity = 1;
+                StopCollapsedMarquee(outgoingSlot);
+                outgoingSlot.Opacity = 0;
                 outgoing.Text = string.Empty;
-                incoming.Opacity = 1;
+                incomingSlot.Opacity = 1;
 
                 if (!_isExpanded)
                 {
@@ -963,7 +986,8 @@ namespace SpotifyDynamicIsland
 
             if (string.IsNullOrEmpty(outgoing.Text))
             {
-                outgoing.Opacity = 0;
+                StopCollapsedMarquee(outgoingSlot);
+                outgoingSlot.Opacity = 0;
             }
             else
             {
@@ -971,19 +995,112 @@ namespace SpotifyDynamicIsland
                 {
                     EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn },
                 };
-                outgoing.BeginAnimation(OpacityProperty, fadeOut);
+                fadeOut.Completed += (_, _) =>
+                {
+                    if (outgoingSlot.Opacity < 0.01)
+                    {
+                        StopCollapsedMarquee(outgoingSlot);
+                    }
+                };
+                outgoingSlot.BeginAnimation(OpacityProperty, fadeOut);
             }
 
             DoubleAnimation fadeIn = new(0.0, 1.0, CollapsedTextFade)
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
             };
-            incoming.BeginAnimation(OpacityProperty, fadeIn);
+            incomingSlot.BeginAnimation(OpacityProperty, fadeIn);
 
             if (!_isExpanded)
             {
                 AnimateCollapsedPillWidth(GetTargetCollapsedWidth(text));
             }
+        }
+
+        /// <summary>
+        /// Restores a collapsed text slot to its resting (non-marquee) state: no X animation,
+        /// X = 0 and horizontally centred.
+        /// </summary>
+        private void StopCollapsedMarquee(StackPanel slot)
+        {
+            if (slot.RenderTransform is TranslateTransform translate)
+            {
+                translate.BeginAnimation(TranslateTransform.XProperty, null);
+                translate.X = 0;
+            }
+
+            slot.HorizontalAlignment = HorizontalAlignment.Center;
+        }
+
+        /// <summary>
+        /// (Re)starts the marquee for the collapsed slot currently showing text. No-op when
+        /// expanded or when the label already fits.
+        /// </summary>
+        private void ResumeCollapsedMarquee()
+        {
+            if (_isDisposed || _isExpanded)
+            {
+                return;
+            }
+
+            StackPanel visibleSlot = _collapsedSlotShowsA ? CollapsedTextSlotA : CollapsedTextSlotB;
+            TextBlock visibleText = _collapsedSlotShowsA ? CollapsedTextA : CollapsedTextB;
+            if (!string.IsNullOrEmpty(visibleText.Text))
+            {
+                PrepareCollapsedSlot(visibleSlot, visibleText.Text);
+            }
+        }
+
+        /// <summary>
+        /// Resets a slot for new content and (when the lyric would still be clipped inside the
+        /// widest pill) starts a smooth horizontal marquee scroll that loops forever.
+        /// </summary>
+        private void PrepareCollapsedSlot(StackPanel slot, string text)
+        {
+            StopCollapsedMarquee(slot);
+
+            if (_isExpanded || (_isDockedHidden && !_isPeeking))
+            {
+                return;
+            }
+
+            double overflow = GetCollapsedTextOverflow(text);
+            if (overflow <= MarqueeOverflowThreshold || slot.RenderTransform is not TranslateTransform translate)
+            {
+                return;
+            }
+
+            // Full natural width is measured inside the horizontally scrolling StackPanel, so
+            // left-aligning the slot exposes the entire lyric while CollapsedTextBoxHost clips it.
+            slot.HorizontalAlignment = HorizontalAlignment.Left;
+
+            double distance = overflow + MarqueeEndGap;
+            double scrollSeconds = Math.Clamp(distance / MarqueeScrollPixelsPerSecond, MarqueeMinScroll.TotalSeconds, MarqueeMaxScroll.TotalSeconds);
+
+            double scrollBegin = MarqueeStartHold.TotalSeconds;
+            double scrollEnd = scrollBegin + scrollSeconds;
+            double holdEnd = scrollEnd + MarqueeEndHold.TotalSeconds;
+            double loopEnd = holdEnd + MarqueeReturnDuration.TotalSeconds;
+
+            var timeline = new DoubleAnimationUsingKeyFrames
+            {
+                Duration = TimeSpan.FromSeconds(loopEnd),
+                RepeatBehavior = RepeatBehavior.Forever,
+            };
+            timeline.KeyFrames.Add(new DiscreteDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            timeline.KeyFrames.Add(new DiscreteDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(MarqueeStartHold)));
+            timeline.KeyFrames.Add(new EasingDoubleKeyFrame(-distance, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(scrollEnd)))
+            {
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            });
+            timeline.KeyFrames.Add(new DiscreteDoubleKeyFrame(-distance, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(holdEnd))));
+            timeline.KeyFrames.Add(new EasingDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(loopEnd)))
+            {
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            });
+
+            translate.X = 0;
+            translate.BeginAnimation(TranslateTransform.XProperty, timeline);
         }
 
         private void AnimateCollapsedPillWidth(double targetWidth)
@@ -1042,6 +1159,8 @@ namespace SpotifyDynamicIsland
                 pixelsPerDip = 1.0;
             }
 
+            // Match TextOptions.TextFormattingMode="Display" on the window so measured
+            // widths equal the rendered (layout-rounded) widths.
             var formatted = new FormattedText(
                 text,
                 CultureInfo.CurrentUICulture,
@@ -1049,6 +1168,8 @@ namespace SpotifyDynamicIsland
                 typeface,
                 11.5,
                 WhiteBrush,
+                null,
+                TextFormattingMode.Display,
                 pixelsPerDip);
             return formatted.Width;
         }
@@ -1062,7 +1183,34 @@ namespace SpotifyDynamicIsland
         {
             double textWidth = MeasureCollapsedTextWidth(text);
             double extra = (_track?.SessionCount ?? 0) > 1 ? MultiSessionWidthBonus : 0.0;
-            return Math.Clamp(Math.Ceiling(textWidth) + BaseCollapsedWidth + extra, CollapsedMinWidth, CollapsedMaxWidth);
+            return Math.Clamp(Math.Ceiling(textWidth + CollapsedTextSafetyMargin) + BaseCollapsedWidth + extra, CollapsedMinWidth, CollapsedMaxWidth);
+        }
+
+        /// <summary>
+        /// How far (in DIPs) the text would still be clipped inside the widest collapsed pill.
+        /// Positive only when the lyric does not fit at <see cref="CollapsedMaxWidth"/>.
+        /// </summary>
+        private double GetCollapsedTextOverflow(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return 0;
+            }
+
+            double textWidth = Math.Ceiling(MeasureCollapsedTextWidth(text) + CollapsedTextSafetyMargin);
+            double extra = (_track?.SessionCount ?? 0) > 1 ? MultiSessionWidthBonus : 0.0;
+            double unclampedPillWidth = Math.Max(CollapsedMinWidth, textWidth + BaseCollapsedWidth + extra);
+            if (unclampedPillWidth <= CollapsedMaxWidth)
+            {
+                return 0;
+            }
+
+            // Width available to the text column inside the widest pill (680px pill minus the
+            // fixed horizontal chrome): CollapsedLayer Margin="6,0,9,0" (15), art frame 18 + 7
+            // margin (25), text column Margin="0,0,7,0" (7), mini equalizer 30, pill border 1+1
+            // = 80, which is exactly BaseCollapsedWidth.
+            double widestTextBoxWidth = CollapsedMaxWidth - BaseCollapsedWidth - extra;
+            return textWidth - widestTextBoxWidth;
         }
 
         // =====================================================================
@@ -1446,6 +1594,8 @@ namespace SpotifyDynamicIsland
             UpdateLyricsVisibility();
 
             _isExpanded = true;
+            StopCollapsedMarquee(CollapsedTextSlotA);
+            StopCollapsedMarquee(CollapsedTextSlotB);
             UpdateSeekBarPlayingState();
             ApplyEqualizerVisual(false); // Stop mini wave while expanded
 
@@ -1488,6 +1638,9 @@ namespace SpotifyDynamicIsland
             CollapsedLayer.Visibility = Visibility.Visible;
             CollapsedArtFrame.Visibility = Visibility.Visible;
             CollapsedArtFrame.Opacity = 1;
+
+            // Resume the marquee only for the slot that is actually showing the current lyric.
+            ResumeCollapsedMarquee();
 
             Fade(CollapsedLayer, 0.0, 1.0, TimeSpan.FromMilliseconds(180));
             Fade(ExpandedLayer, 1.0, 0.0, TimeSpan.FromMilliseconds(140), () =>

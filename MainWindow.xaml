@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:SpotifyDynamicIsland.Controls"
         Title="Spotify Dynamic Island"
-        Width="560" Height="238"
+        Width="720" Height="238"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -111,22 +111,32 @@
 
                         <!-- Centre label: crossfades between two TextBlocks -->
                         <Grid x:Name="CollapsedTextBoxHost" Grid.Column="1" VerticalAlignment="Center" Margin="0,0,7,0" ClipToBounds="True">
-                            <TextBlock x:Name="CollapsedTextA"
-                                       VerticalAlignment="Center"
-                                       TextAlignment="Center"
-                                       FontFamily="{StaticResource UiFontFamily}"
-                                       FontSize="11.5" FontWeight="SemiBold"
-                                       Foreground="#F5F5F7"
-                                       TextTrimming="CharacterEllipsis"
-                                       Text="Spotify bekleniyor..." />
-                            <TextBlock x:Name="CollapsedTextB"
-                                       VerticalAlignment="Center" Opacity="0"
-                                       TextAlignment="Center"
-                                       FontFamily="{StaticResource UiFontFamily}"
-                                       FontSize="11.5" FontWeight="SemiBold"
-                                       Foreground="#F5F5F7"
-                                       TextTrimming="CharacterEllipsis"
-                                       Text="" />
+                            <StackPanel x:Name="CollapsedTextSlotA" Orientation="Horizontal"
+                                        VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <StackPanel.RenderTransform>
+                                    <TranslateTransform x:Name="CollapsedTextATranslate" X="0" />
+                                </StackPanel.RenderTransform>
+                                <TextBlock x:Name="CollapsedTextA"
+                                           VerticalAlignment="Center"
+                                           FontFamily="{StaticResource UiFontFamily}"
+                                           FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="#F5F5F7"
+                                           TextTrimming="None" TextWrapping="NoWrap"
+                                           Text="Spotify bekleniyor..." />
+                            </StackPanel>
+                            <StackPanel x:Name="CollapsedTextSlotB" Orientation="Horizontal"
+                                        VerticalAlignment="Center" HorizontalAlignment="Center" Opacity="0">
+                                <StackPanel.RenderTransform>
+                                    <TranslateTransform x:Name="CollapsedTextBTranslate" X="0" />
+                                </StackPanel.RenderTransform>
+                                <TextBlock x:Name="CollapsedTextB"
+                                           VerticalAlignment="Center"
+                                           FontFamily="{StaticResource UiFontFamily}"
+                                           FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="#F5F5F7"
+                                           TextTrimming="None" TextWrapping="NoWrap"
+                                           Text="" />
+                            </StackPanel>
                         </Grid>
 
                         <!-- Right side: compact multi-session dot stack + mini wave equalizer -->

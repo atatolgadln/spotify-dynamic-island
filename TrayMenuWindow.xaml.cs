@@ -271,7 +271,7 @@ namespace SpotifyDynamicIsland
                 int capturedIndex = i;
                 var button = new Button
                 {
-                    Content = $"Monitör {capturedIndex + 1}",
+                    Content = Strings.MonitorNumber(capturedIndex + 1),
                     Style = pillStyle,
                     Tag = capturedIndex == activeMonitor ? "Active" : null,
                 };
@@ -291,7 +291,7 @@ namespace SpotifyDynamicIsland
         private void RefreshVisibilityItem()
         {
             bool isVisible = _isMainWindowVisible();
-            ToggleVisibilityText.Text = isVisible ? "Gizle" : "Göster";
+            ToggleVisibilityText.Text = isVisible ? Strings.Hide : Strings.Show;
             ToggleVisibilityIcon.Text = isVisible ? "\uED1A" : "\uE7B3";
         }
 
@@ -336,32 +336,32 @@ namespace SpotifyDynamicIsland
             switch (status)
             {
                 case UpdateStatus.Checking:
-                    text = "Kontrol ediliyor...";
+                    text = Strings.CheckingUpdates;
                     badgeVersion = currentVersion;
                     break;
                 case UpdateStatus.Downloading:
-                    text = $"İndiriliyor... %{_updateService.DownloadProgress}";
+                    text = Strings.DownloadingUpdate(_updateService.DownloadProgress);
                     badgeVersion = availableVersion;
                     break;
                 case UpdateStatus.ReadyToRestart:
-                    text = "Güncelle ve Yeniden Başlat";
+                    text = Strings.UpdateAndRestart;
                     badgeVersion = availableVersion;
                     break;
                 case UpdateStatus.UpToDate:
-                    text = "Uygulama Güncel";
+                    text = Strings.AppUpToDate;
                     badgeVersion = currentVersion;
                     break;
                 case UpdateStatus.NotInstalled:
-                    text = "Kurulu sürüm değil";
+                    text = Strings.NotInstalledVersion;
                     badgeVersion = currentVersion;
                     break;
                 case UpdateStatus.Error:
-                    text = "Güncelleme kontrol edilemedi";
+                    text = Strings.UpdateCheckFailed;
                     badgeVersion = currentVersion;
                     break;
                 case UpdateStatus.Idle:
                 default:
-                    text = "Güncellemeleri Kontrol Et";
+                    text = Strings.CheckForUpdates;
                     badgeVersion = currentVersion;
                     break;
             }

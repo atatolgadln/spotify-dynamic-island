@@ -1,6 +1,7 @@
 <Window x:Class="SpotifyDynamicIsland.TrayMenuWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="clr-namespace:SpotifyDynamicIsland.Services"
         Title="Spotify Dynamic Island Menu"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -183,7 +184,7 @@
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="13"
                                    Foreground="#F3F3F5"
-                                   Text="Gizle"
+                                   Text="{x:Static services:Strings.Hide}"
                                    Margin="8,0,8,0"
                                    VerticalAlignment="Center" />
                         <Border Grid.Column="2"
@@ -222,7 +223,7 @@
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="13"
                                    Foreground="#F3F3F5"
-                                   Text="Sadece Spotify"
+                                   Text="{x:Static services:Strings.SpotifyOnly}"
                                    Margin="8,0,8,0"
                                    VerticalAlignment="Center" />
                         <TextBlock x:Name="SpotifyOnlyCheck"
@@ -256,7 +257,7 @@
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="13"
                                    Foreground="#F3F3F5"
-                                   Text="Küçük Modda Şarkı Sözü"
+                                   Text="{x:Static services:Strings.LyricsInCollapsed}"
                                    Margin="8,0,8,0"
                                    VerticalAlignment="Center" />
                         <TextBlock x:Name="LyricsCollapsedCheck"
@@ -290,7 +291,7 @@
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="13"
                                    Foreground="#F3F3F5"
-                                   Text="Duraklatınca Otomatik Gizle"
+                                   Text="{x:Static services:Strings.AutoHideWhenPaused}"
                                    Margin="8,0,8,0"
                                    VerticalAlignment="Center" />
                         <TextBlock x:Name="AutoHidePausedCheck"
@@ -324,7 +325,7 @@
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="13"
                                    Foreground="#F3F3F5"
-                                   Text="Windows ile Başlat"
+                                   Text="{x:Static services:Strings.StartWithWindows}"
                                    Margin="8,0,8,0"
                                    VerticalAlignment="Center" />
                         <TextBlock x:Name="StartWithWindowsCheck"
@@ -344,7 +345,7 @@
                 <!-- 8. Söz Senkronu -->
                 <StackPanel Margin="6,2,6,4">
                     <Grid Margin="2,1,2,5">
-                        <TextBlock Text="Söz Senkronu"
+                        <TextBlock Text="{x:Static services:Strings.LyricsSync}"
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="11"
                                    FontWeight="SemiBold"
@@ -371,7 +372,7 @@
                 <StackPanel x:Name="MonitorSection"
                             Margin="6,2,6,4"
                             Visibility="Collapsed">
-                    <TextBlock Text="Monitör"
+                    <TextBlock Text="{x:Static services:Strings.Monitor}"
                                FontFamily="{StaticResource UiTextFont}"
                                FontSize="11"
                                FontWeight="SemiBold"
@@ -412,7 +413,7 @@
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="13"
                                    Foreground="#F3F3F5"
-                                   Text="Güncellemeleri Kontrol Et"
+                                   Text="{x:Static services:Strings.CheckForUpdates}"
                                    Margin="8,0,8,0"
                                    VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" />
@@ -453,7 +454,7 @@
                         <TextBlock Grid.Column="1"
                                    FontFamily="{StaticResource UiTextFont}"
                                    FontSize="13"
-                                   Text="Çıkış"
+                                   Text="{x:Static services:Strings.Exit}"
                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                    Margin="8,0,8,0"
                                    VerticalAlignment="Center" />

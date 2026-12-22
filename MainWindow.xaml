@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:SpotifyDynamicIsland.Controls"
+        xmlns:services="clr-namespace:SpotifyDynamicIsland.Services"
         Title="Spotify Dynamic Island"
         Width="720" Height="238"
         WindowStyle="None"
@@ -122,7 +123,7 @@
                                            FontSize="11.5" FontWeight="SemiBold"
                                            Foreground="#F5F5F7"
                                            TextTrimming="None" TextWrapping="NoWrap"
-                                           Text="Spotify bekleniyor..." />
+                                           Text="{x:Static services:Strings.WaitingForSpotify}" />
                             </StackPanel>
                             <StackPanel x:Name="CollapsedTextSlotB" Orientation="Horizontal"
                                         VerticalAlignment="Center" HorizontalAlignment="Center" Opacity="0">
@@ -186,7 +187,7 @@
                                         Width="20" Height="20"
                                         Style="{StaticResource IconButtonStyle}"
                                         Foreground="#B8FFFFFF"
-                                        ToolTip="Önceki medya kaynağı (kaydır)"
+                                        ToolTip="{x:Static services:Strings.TooltipPrevMedia}"
                                         Click="OnPrevSessionClick">
                                     <Path Style="{StaticResource GlyphPathStyle}" Width="5" Height="8"
                                           Data="M 5,0 L 3.9,0 L 0,4 L 3.9,8 L 5,8 L 1.1,4 Z" />
@@ -201,7 +202,7 @@
                                         Width="20" Height="20"
                                         Style="{StaticResource IconButtonStyle}"
                                         Foreground="#B8FFFFFF"
-                                        ToolTip="Sonraki medya kaynağı (kaydır)"
+                                        ToolTip="{x:Static services:Strings.TooltipNextMedia}"
                                         Click="OnNextSessionClick">
                                     <Path Style="{StaticResource GlyphPathStyle}" Width="5" Height="8"
                                           Data="M 0,0 L 1.1,0 L 5,4 L 1.1,8 L 0,8 L 3.9,4 Z" />
@@ -211,7 +212,7 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <ToggleButton x:Name="LyricsToggle"
                                               Style="{StaticResource LyricsToggleButtonStyle}"
-                                              ToolTip="Şarkı sözlerini göster/gizle"
+                                              ToolTip="{x:Static services:Strings.TooltipToggleLyrics}"
                                               IsChecked="True"
                                               Click="OnLyricsToggleClick"
                                               Margin="0,0,4,0">
@@ -221,7 +222,7 @@
                                 <Button x:Name="HideButton"
                                         Width="22" Height="22"
                                         Style="{StaticResource IconButtonStyle}"
-                                        ToolTip="Gizle (Alt+D ile tekrar aç)"
+                                        ToolTip="{x:Static services:Strings.TooltipHide}"
                                         Foreground="#99FFFFFF"
                                         Click="OnHideClick">
                                     <Path Style="{StaticResource GlyphPathStyle}" Width="8" Height="8"
@@ -269,7 +270,7 @@
                                            MaxWidth="205"
                                            TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
-                                           Text="Spotify bekleniyor..." />
+                                           Text="{x:Static services:Strings.WaitingForSpotify}" />
                                 <TextBlock Text="  •  "
                                            FontFamily="{StaticResource UiFontFamily}"
                                            FontSize="12" Foreground="#88FFFFFF"
@@ -349,7 +350,7 @@
                                         Width="36" Height="36"
                                         Style="{StaticResource IconButtonStyle}"
                                         Foreground="#80FFFFFF"
-                                        ToolTip="Karıştır (Shuffle)"
+                                        ToolTip="{x:Static services:Strings.TooltipShuffle}"
                                         Click="OnShuffleClick">
                                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                                         <TextBlock x:Name="ShuffleGlyph"
@@ -386,7 +387,7 @@
                                         Width="36" Height="36"
                                         Style="{StaticResource IconButtonStyle}"
                                         Foreground="#80FFFFFF"
-                                        ToolTip="Tekrarla (Repeat)"
+                                        ToolTip="{x:Static services:Strings.TooltipRepeat}"
                                         Click="OnRepeatClick">
                                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                                         <TextBlock x:Name="RepeatGlyph"

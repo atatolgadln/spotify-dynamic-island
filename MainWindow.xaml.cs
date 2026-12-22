@@ -538,7 +538,7 @@ namespace SpotifyDynamicIsland
 
         private string GetIdleText()
         {
-            return _settings.SpotifyOnly ? "Spotify bekleniyor..." : "Medya bekleniyor...";
+            return _settings.SpotifyOnly ? Strings.WaitingForSpotify : Strings.WaitingForMedia;
         }
 
         private void ApplyTrack(TrackInfo? track)
@@ -638,7 +638,7 @@ namespace SpotifyDynamicIsland
             }
             else
             {
-                ExpandedTitle.Text = string.IsNullOrWhiteSpace(track.Title) ? "Bilinmeyen şarkı" : track.Title;
+                ExpandedTitle.Text = string.IsNullOrWhiteSpace(track.Title) ? Strings.UnknownTrack : track.Title;
                 ExpandedArtist.Text = track.Artist ?? string.Empty;
             }
 

@@ -17,17 +17,26 @@ public enum DeviceKind
 }
 
 /// <summary>
-/// Detects the device form factor, power source, Windows Battery Saver state and GPU
-/// capability, and derives a target animation FPS for the audio-reactive controls:
+/// Detects the device form factor, power source, Windows Battery Saver state, GPU
+/// capability and current display refresh rate, and derives a target animation FPS for
+/// the audio-reactive controls:
 ///
-///   Laptop on battery (or Battery Saver on)       -> 30 FPS  (33 ms)
-///   Laptop on AC                                   -> 60 FPS  (16 ms)
-///   Desktop, discrete GPU, >= 4 GB dedicated VRAM  -> 120 FPS (8 ms)
-///   Desktop, discrete GPU, >= 2 GB dedicated VRAM  -> 60 FPS  (16 ms)
-///   Desktop, integrated / low-end / software       -> 30 FPS  (33 ms)
+///   Laptop on battery (or Battery Saver on)                     -> 30 FPS  (33 ms)
+///   Laptop on AC, discrete GPU >= 2 GB VRAM,
+///     display >= 90 Hz and high-refresh GPU tier (>= 4 GB)      -> 120 FPS (8 ms)
+///   Laptop on AC, otherwise                                     -> 60 FPS  (16 ms)
+///   Desktop, discrete GPU, >= 4 GB dedicated VRAM,
+///     display >= 90 Hz                                          -> 120 FPS (8 ms)
+///   Desktop, discrete GPU, >= 2 GB dedicated VRAM               -> 60 FPS  (16 ms)
+///   Desktop, integrated / low-end / software                    -> 30 FPS  (33 ms)
 ///
-/// Power and Battery Saver changes arrive through <see cref="SystemEvents.PowerModeChanged"/>.
-/// The subscription is released in <see cref="Dispose"/>.
+/// A display refresh rate below 90 Hz (e.g. 60 Hz) caps the high-refresh tier at
+/// 60 FPS, so a 60 Hz monitor never drives a 120 FPS render loop.
+///
+/// Power and Battery Saver changes arrive through <see cref="SystemEvents.PowerModeChanged"/>;
+/// monitor / resolution / refresh-rate changes arrive through
+/// <see cref="SystemEvents.DisplaySettingsChanged"/>. Both subscriptions are released in
+/// <see cref="Dispose"/> and on <see cref="AppDomain.ProcessExit"/>.
 /// </summary>
 public sealed class PerformanceService : IDisposable
 {
@@ -42,6 +51,8 @@ public sealed class PerformanceService : IDisposable
     private const int Fps60 = 60;
     private const int Fps120 = 120;
 
+    private const int HighRefreshThresholdHz = 90;
+
     private const long DiscreteVram2Gb = 2L * 1024 * 1024 * 1024;
     private const long DiscreteVram4Gb = 4L * 1024 * 1024 * 1024;
 
@@ -55,6 +66,7 @@ public sealed class PerformanceService : IDisposable
 
         RefreshPowerState();
         RefreshGpuCapability();
+        RefreshDisplayRefreshRate();
         RecalculateTargetFps();
     }
 
@@ -80,6 +92,12 @@ public sealed class PerformanceService : IDisposable
     /// <summary>True when WPF fell back to software rendering (RenderCapability.Tier == 0).</summary>
     public bool IsSoftwareRendering { get; private set; }
 
+    /// <summary>Current display refresh rate in Hz (0 when it could not be determined).</summary>
+    public int DisplayRefreshRateHz { get; private set; }
+
+    /// <summary>True when the display refresh rate is at least 90 Hz.</summary>
+    public bool IsHighRefreshDisplay => DisplayRefreshRateHz >= HighRefreshThresholdHz;
+
     /// <summary>Target animation frame rate (30, 60 or 120).</summary>
     public int TargetFps { get; private set; }
 
@@ -94,7 +112,8 @@ public sealed class PerformanceService : IDisposable
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// Starts listening for power-mode / Battery Saver changes. Call once after construction.
+    /// Starts listening for power-mode / Battery Saver and display-settings changes.
+    /// Call once after construction.
     /// </summary>
     public void Start()
     {
@@ -104,13 +123,14 @@ public sealed class PerformanceService : IDisposable
         }
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
         _subscribed = true;
     }
 
     /// <summary>
-    /// Re-reads the power state from Win32 and raises <see cref="PerformanceChanged"/>
-    /// when the detected environment or chosen FPS changes.
+    /// Re-reads the power state and display refresh rate and raises
+    /// <see cref="PerformanceChanged"/> when the detected environment or chosen FPS changes.
     /// </summary>
     public void Refresh()
     {
@@ -119,12 +139,14 @@ public sealed class PerformanceService : IDisposable
             return;
         }
 
-        (int fps, bool onBattery, bool batterySaver) before = (TargetFps, IsOnBattery, IsBatterySaverOn);
+        (int Fps, bool OnBattery, bool BatterySaver, int RefreshHz) before =
+            (TargetFps, IsOnBattery, IsBatterySaverOn, DisplayRefreshRateHz);
 
         RefreshPowerState();
+        RefreshDisplayRefreshRate();
         RecalculateTargetFps();
 
-        if (before != (TargetFps, IsOnBattery, IsBatterySaverOn))
+        if (before != (TargetFps, IsOnBattery, IsBatterySaverOn, DisplayRefreshRateHz))
         {
             PerformanceChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -146,6 +168,20 @@ public sealed class PerformanceService : IDisposable
         IsSoftwareRendering = gpu.IsSoftwareRendering;
     }
 
+    /// <summary>
+    /// Re-detects the current display refresh rate (e.g. after a monitor, mode or
+    /// refresh-rate change).
+    /// </summary>
+    public void RefreshDisplayRefreshRate()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        DisplayRefreshRateHz = DisplayRefreshRateDetector.Detect();
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -154,24 +190,26 @@ public sealed class PerformanceService : IDisposable
         }
 
         _disposed = true;
-
-        if (_subscribed)
-        {
-            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
-            _subscribed = false;
-        }
+        Unsubscribe();
     }
 
     private void OnProcessExit(object? sender, EventArgs e)
     {
         // SystemEvents is a static event root; release it even if the window never closed cleanly.
-        if (_subscribed)
+        Unsubscribe();
+    }
+
+    private void Unsubscribe()
+    {
+        if (!_subscribed)
         {
-            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
-            _subscribed = false;
+            return;
         }
+
+        _subscribed = false;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
     }
 
     // ---------------------------------------------------------------------
@@ -190,6 +228,35 @@ public sealed class PerformanceService : IDisposable
         if (e.Mode is PowerModes.StatusChange or PowerModes.Resume or PowerModes.Suspend)
         {
             Refresh();
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    //  Display refresh rate (EnumDisplaySettings + DisplaySettingsChanged)
+    // ---------------------------------------------------------------------
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        // A display mode change can also coincide with a GPU / power-topology change
+        // (e.g. docking / undocking); re-read everything so the FPS stays in sync.
+        (int Fps, bool OnBattery, bool BatterySaver, int RefreshHz, long Vram, bool Discrete, bool Software) before =
+            (TargetFps, IsOnBattery, IsBatterySaverOn, DisplayRefreshRateHz,
+             DedicatedVideoMemoryBytes, HasDiscreteGpu, IsSoftwareRendering);
+
+        RefreshPowerState();
+        RefreshGpuCapability();
+        RefreshDisplayRefreshRate();
+        RecalculateTargetFps();
+
+        if (before != (TargetFps, IsOnBattery, IsBatterySaverOn, DisplayRefreshRateHz,
+                       DedicatedVideoMemoryBytes, HasDiscreteGpu, IsSoftwareRendering))
+        {
+            PerformanceChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -262,19 +329,39 @@ public sealed class PerformanceService : IDisposable
 
     private void RecalculateTargetFps()
     {
+        // Hardware path: a 4 GB+ discrete GPU (not software-rendered) driving a >= 90 Hz panel
+        // earns the 120 FPS tier. On a slower panel (e.g. 60 Hz) that tier is capped at 60 FPS
+        // so the app never wastes GPU time rendering frames the display cannot show.
+        bool highRefreshGpuTier =
+            !IsSoftwareRendering &&
+            HasDiscreteGpu &&
+            DedicatedVideoMemoryBytes >= DiscreteVram4Gb;
+
         int fps;
 
         if (DeviceKind == DeviceKind.Laptop)
         {
-            fps = (IsOnBattery || IsBatterySaverOn) ? Fps30 : Fps60;
+            if (IsOnBattery || IsBatterySaverOn)
+            {
+                fps = Fps30;
+            }
+            else if (highRefreshGpuTier && IsHighRefreshDisplay)
+            {
+                fps = Fps120;
+            }
+            else
+            {
+                fps = Fps60;
+            }
         }
         else if (IsSoftwareRendering || !HasDiscreteGpu)
         {
             fps = Fps30;
         }
-        else if (DedicatedVideoMemoryBytes >= DiscreteVram4Gb)
+        else if (highRefreshGpuTier)
         {
-            fps = Fps120;
+            // High-refresh tier: 120 FPS only on >= 90 Hz displays, otherwise 60 FPS.
+            fps = IsHighRefreshDisplay ? Fps120 : Fps60;
         }
         else if (DedicatedVideoMemoryBytes >= DiscreteVram2Gb)
         {
@@ -295,15 +382,98 @@ public sealed class PerformanceService : IDisposable
 
         DetectionSummary = string.Format(
             CultureInfo.InvariantCulture,
-            "{0}, {1}, BatterySaver={2}, DiscreteGpu={3}, VRAM={4}MB, Software={5}, Target={6}FPS/{7}ms",
+            "{0}, {1}, BatterySaver={2}, DiscreteGpu={3}, VRAM={4}MB, Software={5}, Display={6}Hz, Target={7}FPS/{8}ms",
             DeviceKind,
             IsOnBattery ? "Battery" : "AC",
             IsBatterySaverOn,
             HasDiscreteGpu,
             DedicatedVideoMemoryBytes / (1024 * 1024),
             IsSoftwareRendering,
+            DisplayRefreshRateHz,
             TargetFps,
             (int)TargetInterval.TotalMilliseconds);
+    }
+
+    // ---------------------------------------------------------------------
+    //  Display refresh rate detection (Win32 EnumDisplaySettings)
+    // ---------------------------------------------------------------------
+
+    private static class DisplayRefreshRateDetector
+    {
+        private const int EnumCurrentSettings = -1;
+
+        /// <summary>
+        /// Returns the refresh rate in Hz of the current display mode, or 0 when it cannot
+        /// be determined.
+        /// </summary>
+        public static int Detect()
+        {
+            DEVMODE dm = default;
+            dm.dmSize = (ushort)Marshal.SizeOf<DEVMODE>();
+
+            if (!EnumDisplaySettings(null, EnumCurrentSettings, ref dm))
+            {
+                return 0;
+            }
+
+            // The display driver reports the active mode's refresh rate in dmDisplayFrequency.
+            // 0 or 1 means the driver could not supply it -> unknown.
+            return dm.dmDisplayFrequency > 1 ? (int)dm.dmDisplayFrequency : 0;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumDisplaySettings(
+            string? lpszDeviceName,
+            int iModeNum,
+            ref DEVMODE lpDevMode);
+
+        // Win32 DEVMODEW layout (wingdi.h), 156 bytes:
+        //   dmDeviceName[32] (WCHAR) .. dmFields (DWORD), then a union:
+        //   printer branch: dmPosition (POINTL) / dmDisplayOrientation (DWORD) / dmDisplayFixedOutput (DWORD)
+        //   display branch: dmPosition (POINTL) / dmDisplayOrientation (DWORD) / dmDisplayFixedOutput (DWORD)
+        //   (all 4-byte fields up to dmDisplayFixedOutput), then 2-byte fields from dmColor on.
+        // From dmColor onward the fields are 2-byte aligned (no padding between shorts), and the
+        // display-branch tail after dmFormName[32] is: dmLogPixels (WORD), dmBitsPerPel (DWORD),
+        // dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency (all DWORD), then
+        // dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2,
+        // dmPanningWidth, dmPanningHeight (all DWORD).
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string dmDeviceName;
+            public ushort dmSpecVersion;
+            public ushort dmDriverVersion;
+            public ushort dmSize;
+            public ushort dmDriverExtra;
+            public uint dmFields;
+            public int dmPositionX;
+            public int dmPositionY;
+            public uint dmDisplayOrientation;
+            public uint dmDisplayFixedOutput;
+            public short dmColor;
+            public short dmDuplex;
+            public short dmYResolution;
+            public short dmTTOption;
+            public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string dmFormName;
+            public ushort dmLogPixels;
+            public uint dmBitsPerPel;
+            public uint dmPelsWidth;
+            public uint dmPelsHeight;
+            public uint dmDisplayFlags;
+            public uint dmDisplayFrequency;
+            public uint dmICMMethod;
+            public uint dmICMIntent;
+            public uint dmMediaType;
+            public uint dmDitherType;
+            public uint dmReserved1;
+            public uint dmReserved2;
+            public uint dmPanningWidth;
+            public uint dmPanningHeight;
+        }
     }
 
     // ---------------------------------------------------------------------

@@ -88,6 +88,7 @@ namespace SpotifyDynamicIsland
         private readonly MediaService _mediaService;
         private readonly LyricsService _lyricsService;
         private readonly SettingsService _settingsService;
+        private readonly PerformanceService _performanceService;
         private AppSettings _settings;
 
         // ---- State -----------------------------------------------------------
@@ -169,10 +170,17 @@ namespace SpotifyDynamicIsland
             _settingsService = settingsService;
             _settings = settingsService.Load();
 
+            // Device- and battery-aware target FPS for the audio-reactive controls.
+            _performanceService = new PerformanceService();
+            _performanceService.PerformanceChanged += OnPerformanceChanged;
+            _performanceService.Start();
+
             InitializeComponent();
 
             SeekBar.SeekPreview += OnSeekBarPreview;
             SeekBar.SeekCommitted += OnSeekBarCommitted;
+
+            ApplyPerformanceTargets();
 
             Width = CanvasWidth;
             Height = CanvasHeight;
@@ -345,6 +353,7 @@ namespace SpotifyDynamicIsland
         {
             RefreshPosition();
             UpdateClipRegions();
+            ApplyPerformanceTargets();
         }
 
         private void OnWindowClosed(object? sender, EventArgs e)
@@ -359,6 +368,7 @@ namespace SpotifyDynamicIsland
             _mediaService.TrackChanged -= OnTrackChanged;
             StopAllTimers();
             CancelLyricsRequest();
+            DisposePerformanceService();
             AudioMeterService.Shared.Dispose();
 
             try
@@ -391,6 +401,7 @@ namespace SpotifyDynamicIsland
             _mediaService.TrackChanged -= OnTrackChanged;
             StopAllTimers();
             CancelLyricsRequest();
+            DisposePerformanceService();
             AudioMeterService.Shared.Dispose();
 
             try
@@ -2204,6 +2215,63 @@ namespace SpotifyDynamicIsland
         private void ApplyEqualizerVisual(bool playing)
         {
             MiniWave.IsPlaying = playing && !_isExpanded && (!_isDockedHidden || _isPeeking);
+        }
+
+        // =====================================================================
+        //  Device- / battery-aware performance (target FPS for both controls)
+        // =====================================================================
+
+        private void OnPerformanceChanged(object? sender, EventArgs e)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            if (Dispatcher.CheckAccess())
+            {
+                ApplyPerformanceTargets();
+            }
+            else if (!Dispatcher.HasShutdownStarted)
+            {
+                try
+                {
+                    _ = Dispatcher.BeginInvoke(new Action(ApplyPerformanceTargets));
+                }
+                catch (TaskCanceledException)
+                {
+                    // Dispatcher is shutting down.
+                }
+            }
+        }
+
+        /// <summary>
+        /// Pushes the detected target FPS (30 / 60 / 120) to the audio-reactive controls.
+        /// Safe to call repeatedly; setting the same value is a no-op.
+        /// </summary>
+        private void ApplyPerformanceTargets()
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            int fps = _performanceService.TargetFps;
+            try
+            {
+                MiniWave.TargetFps = fps;
+                SeekBar.TargetFps = fps;
+            }
+            catch
+            {
+                // Controls may not be fully constructed during shutdown.
+            }
+        }
+
+        private void DisposePerformanceService()
+        {
+            _performanceService.PerformanceChanged -= OnPerformanceChanged;
+            _performanceService.Dispose();
         }
 
         // =====================================================================

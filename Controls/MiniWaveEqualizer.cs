@@ -12,7 +12,8 @@ namespace SpotifyDynamicIsland.Controls;
 /// deep/warm(+22)/highlight(+8) vertical gradient layers under a smooth arch + SmoothStep
 /// envelope pinched at both ends, 3 layered aurora swells drifting at different speeds/phases,
 /// a solid vivid played pill along the bottom baseline drawn over the wave foot, NO hard crest
-/// stroke pen, 16ms 60fps DispatcherTimer, and a smooth energy collapse to a flat pill on pause.
+/// stroke pen, a dynamically re-timed DispatcherTimer (30/60/120 FPS via TargetFps, with
+/// frame-rate independent phase and smoothing), and a smooth energy collapse to a flat pill on pause.
 /// Designed for ~24x14 DIPs with 1-2 smooth aurora hills.
 /// </summary>
 public sealed class MiniWaveEqualizer : FrameworkElement
@@ -42,6 +43,24 @@ public sealed class MiniWaveEqualizer : FrameworkElement
             FrameworkPropertyMetadataOptions.AffectsRender,
             OnAccentBrushChanged));
 
+    /// <summary>
+    /// Target animation frame rate. Set by <see cref="Services.PerformanceService"/> based on
+    /// power source and GPU capability. Defaults to 60 FPS.
+    /// </summary>
+    public static readonly DependencyProperty TargetFpsProperty = DependencyProperty.Register(
+        nameof(TargetFps),
+        typeof(int),
+        typeof(MiniWaveEqualizer),
+        new FrameworkPropertyMetadata(
+            DefaultFps,
+            FrameworkPropertyMetadataOptions.None,
+            OnTargetFpsChanged,
+            CoerceTargetFps));
+
+    private const int DefaultFps = 60;
+    private const int MinFps = 12;
+    private const int MaxFps = 240;
+
     private readonly DispatcherTimer _timer;
     private readonly AudioMeterService _audioMeter = AudioMeterService.Shared;
     private readonly double[] _history = new double[HistorySize];
@@ -52,6 +71,12 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     private double _phase;
     private double _energy; // 0..1 smoothed aurora energy (drives wave height)
     private double _swell;  // 0..1 smoothed slow swell modulation
+
+    // Frame-rate independence: elapsed seconds since the previous tick, and its ratio to
+    // the 60 FPS reference step all the tuned smoothing constants were authored against.
+    private long _lastTickTicks;
+    private double _dt = 1.0 / 60.0;
+    private double _dtScale = 1.0;
 
     // Per-layer frequency drivers (Bass/Beat -> back, Mid/Level -> middle, High/Beat -> front)
     private double _driveBack;   // layer 1 (deep): bass + beat
@@ -76,7 +101,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
 
         _timer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = TimeSpan.FromMilliseconds(16)
+            Interval = FpsToInterval(DefaultFps)
         };
         _timer.Tick += OnTimerTick;
 
@@ -88,6 +113,43 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     {
         get => (bool)GetValue(IsPlayingProperty);
         set => SetValue(IsPlayingProperty, value);
+    }
+
+    /// <summary>
+    /// Target animation frame rate (clamped 12..240, default 60).
+    /// Changing it re-times the DispatcherTimer without resetting animation phase.
+    /// </summary>
+    public int TargetFps
+    {
+        get => (int)GetValue(TargetFpsProperty);
+        set => SetValue(TargetFpsProperty, value);
+    }
+
+    private static object CoerceTargetFps(DependencyObject d, object baseValue)
+    {
+        int fps = (int)baseValue;
+        if (fps <= 0)
+        {
+            fps = DefaultFps;
+        }
+        return Math.Clamp(fps, MinFps, MaxFps);
+    }
+
+    private static void OnTargetFpsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        var eq = (MiniWaveEqualizer)d;
+        eq._timer.Interval = FpsToInterval((int)e.NewValue);
+    }
+
+    private static TimeSpan FpsToInterval(int fps)
+    {
+        if (fps <= 0)
+        {
+            fps = DefaultFps;
+        }
+        // Round to the nearest millisecond; minimum 1 ms.
+        int ms = Math.Clamp((int)Math.Round(1000.0 / fps), 1, 1000);
+        return TimeSpan.FromMilliseconds(ms);
     }
 
     public Brush AccentBrush
@@ -251,6 +313,21 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         return t * t * (3.0 - 2.0 * t);
     }
 
+    /// <summary>
+    /// Frame-rate independent equivalent of a per-frame lerp factor: <paramref name="stepAt60"/>
+    /// is the fraction closed per 16.67 ms tick. At <paramref name="scale"/> = 1 this returns
+    /// <paramref name="stepAt60"/> unchanged, so 60 FPS behaviour is bit-identical to before.
+    /// </summary>
+    private static double Ramp(double stepAt60, double scale)
+    {
+        if (scale <= 0.0)
+        {
+            return 0.0;
+        }
+
+        return 1.0 - Math.Pow(1.0 - Math.Clamp(stepAt60, 0.0, 0.999999), scale);
+    }
+
     private double SampleHistory(double t)
     {
         // Reads the smoothed energy history from the thumb end backwards, spatially keyed by t.
@@ -271,9 +348,17 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         if (!IsVisible)
         {
             _energy = 0.0;
+            _lastTickTicks = 0;
             _timer.Stop();
             return;
         }
+
+        // Frame-rate independent time step: the timer may run at 30, 60 or 120 FPS.
+        long nowTicks = Environment.TickCount64;
+        double dt = _lastTickTicks == 0 ? 1.0 / 60.0 : Math.Clamp((nowTicks - _lastTickTicks) / 1000.0, 0.001, 0.1);
+        _lastTickTicks = nowTicks;
+        _dt = dt;
+        _dtScale = dt * 60.0;
 
         if (IsPlaying)
         {
@@ -301,20 +386,22 @@ public sealed class MiniWaveEqualizer : FrameworkElement
             {
                 // Real silence -> flat/calm.
                 normalized = 0.0;
-                _envMax = Math.Max(0.10, _envMax * 0.96);
-                _envMin *= 0.92;
-                _avgLevel *= 0.85;
+                _envMax = Math.Max(0.10, _envMax * Math.Pow(0.96, _dtScale));
+                _envMin *= Math.Pow(0.92, _dtScale);
+                _avgLevel *= Math.Pow(0.85, _dtScale);
             }
             else
             {
                 // Adaptive loudness window (tracks both quiet and loud tracks without pinning).
-                _envMax = level > _envMax ? _envMax + (level - _envMax) * 0.15 : Math.Max(0.05, _envMax + (level - _envMax) * 0.015);
-                _envMin = level < _envMin ? level : _envMin + (level - _envMin) * 0.03;
+                double rise = Ramp(0.15, _dtScale);
+                double fall = Math.Max(0.05, _envMax + (level - _envMax) * Ramp(0.015, _dtScale));
+                _envMax = level > _envMax ? _envMax + (level - _envMax) * rise : fall;
+                _envMin = level < _envMin ? level : _envMin + (level - _envMin) * Ramp(0.03, _dtScale);
                 double span = Math.Max(0.03, _envMax - _envMin);
                 double raw = Math.Clamp((level - _envMin) / span, 0.0, 1.0);
                 // Soft log-like curve so quiet audio stays visible while loud audio keeps headroom.
                 normalized = Math.Pow(raw, 0.72);
-                _avgLevel += (level - _avgLevel) * 0.08;
+                _avgLevel += (level - _avgLevel) * Ramp(0.08, _dtScale);
             }
 
             // Dynamic headroom split:
@@ -336,7 +423,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
             }
 
             // Fast attack on beats, natural release so peaks visibly bounce back down.
-            double lerp = targetEnergy > _energy ? 0.55 : 0.22;
+            double lerp = targetEnergy > _energy ? Ramp(0.55, _dtScale) : Ramp(0.22, _dtScale);
             _energy += (targetEnergy - _energy) * lerp;
 
             // Per-layer frequency drives with headroom (capped smoothly so layers stay distinct).
@@ -346,24 +433,24 @@ public sealed class MiniWaveEqualizer : FrameworkElement
             _driveFront += (Math.Clamp(driveBase + (0.45 * high) + (0.50 * transient), 0.0, 1.0) - _driveFront) * lerp;
 
             // Slow swell modulation (0..1) for organic phase speed.
-            _swell += (normalized - _swell) * 0.10;
+            _swell += (normalized - _swell) * Ramp(0.10, _dtScale);
 
             _historyHead = (_historyHead + 1) % HistorySize;
             _history[_historyHead] = Math.Clamp(_energy, 0.0, 1.0);
 
-            _phase += 0.052 + (_swell * 0.070);
+            _phase += (0.052 + (_swell * 0.070)) * _dtScale;
         }
         else
         {
             // Smooth energy collapse to a flat pill when paused.
-            _energy += (0.0 - _energy) * 0.14;
-            _swell += (0.0 - _swell) * 0.14;
-            _driveBack += (0.0 - _driveBack) * 0.20;
-            _driveMid += (0.0 - _driveMid) * 0.20;
-            _driveFront += (0.0 - _driveFront) * 0.20;
+            _energy += (0.0 - _energy) * Ramp(0.14, _dtScale);
+            _swell += (0.0 - _swell) * Ramp(0.14, _dtScale);
+            _driveBack += (0.0 - _driveBack) * Ramp(0.20, _dtScale);
+            _driveMid += (0.0 - _driveMid) * Ramp(0.20, _dtScale);
+            _driveFront += (0.0 - _driveFront) * Ramp(0.20, _dtScale);
             _historyHead = (_historyHead + 1) % HistorySize;
             _history[_historyHead] = Math.Clamp(_energy, 0.0, 1.0);
-            _phase += 0.022;
+            _phase += 0.022 * _dtScale;
 
             if (_energy < 0.006)
             {
@@ -390,6 +477,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         {
             _energy = 0.0;
             _swell = 0.0;
+            _lastTickTicks = 0;
             _timer.Stop();
             return;
         }
@@ -401,6 +489,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     {
         _energy = 0.0;
         _swell = 0.0;
+        _lastTickTicks = 0;
         _timer.Stop();
     }
 
@@ -418,6 +507,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         {
             if (!_timer.IsEnabled)
             {
+                _lastTickTicks = 0;
                 _timer.Start();
             }
         }
@@ -431,6 +521,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         else if (!_timer.IsEnabled)
         {
             // Keep animating the smooth collapse back to a flat baseline after pausing.
+            _lastTickTicks = 0;
             _timer.Start();
         }
     }

@@ -24,7 +24,8 @@ namespace SpotifyDynamicIsland.Services;
 public sealed class LyricsService
 {
     private const string BaseUrl = "https://lrclib.net/api/";
-    private const string UserAgent = "SpotifyDynamicIsland/1.0";
+    private const string NetEaseBaseUrl = "https://music.163.com/";
+    private const string UserAgent = "SpotifyDynamicIsland/1.1";
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(8);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -35,7 +36,10 @@ public sealed class LyricsService
     };
 
     /// <summary>Shared, connection-pooled client throttled by the max concurrent favourites we care about.</summary>
-    private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly HttpClient Http = CreateHttpClient(BaseUrl);
+
+    /// <summary>Fallback client for NetEase Cloud Music synced LRC lookup.</summary>
+    private static readonly HttpClient NetEaseHttp = CreateHttpClient(NetEaseBaseUrl, referer: NetEaseBaseUrl);
 
     /// <summary>Positive results only; drives the &lt;1ms repeat-song path (memory hit or disk hit).</summary>
     private readonly ConcurrentDictionary<string, LyricsResult> _memory = new(StringComparer.Ordinal);
@@ -60,7 +64,7 @@ public sealed class LyricsService
         _writeDiskCache = writeDiskCache;
     }
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(string baseUrl, string? referer = null)
     {
         var handler = new SocketsHttpHandler
         {
@@ -72,11 +76,16 @@ public sealed class LyricsService
 
         var client = new HttpClient(handler)
         {
-            BaseAddress = new Uri(BaseUrl, UriKind.Absolute),
+            BaseAddress = new Uri(baseUrl, UriKind.Absolute),
             Timeout = RequestTimeout,
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        if (!string.IsNullOrEmpty(referer))
+        {
+            client.DefaultRequestHeaders.Referrer = new Uri(referer, UriKind.Absolute);
+        }
+
         return client;
     }
 
@@ -192,6 +201,28 @@ public sealed class LyricsService
             }
         }
 
+        // 4) Free-text LRCLIB query fallback (more forgiving of diacritics/Turkish characters & artist formatting).
+        var searchTitle = strippedTitle.Length > 0 ? strippedTitle : title;
+        var searchArtist = strippedArtist.Length > 0 ? strippedArtist : artist;
+        var freeQuery = searchArtist.Length > 0 ? $"{searchArtist} {searchTitle}" : searchTitle;
+
+        var queryMatch = await TryQuerySearchAsync(freeQuery, searchArtist, searchTitle, durationSeconds, ct).ConfigureAwait(false);
+        if (queryMatch is not null)
+        {
+            var lines = ParseLrc(queryMatch.SyncedLyrics);
+            if (lines.Count > 0)
+            {
+                return new LyricsResult { Lines = lines, PlainLyrics = queryMatch.PlainLyrics };
+            }
+        }
+
+        // 5) NetEase Cloud Music fallback (free, no API key, broad global + Turkish synced LRC catalog).
+        var netEaseResult = await TryFetchNetEaseAsync(searchArtist, searchTitle, durationSeconds, ct).ConfigureAwait(false);
+        if (netEaseResult is not null && netEaseResult.HasSyncedLyrics)
+        {
+            return netEaseResult;
+        }
+
         return EmptyResult;
     }
 
@@ -292,6 +323,180 @@ public sealed class LyricsService
             }
 
             return best;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<LrcItem?> TryQuerySearchAsync(string query, string artist, string title, int durationSeconds, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return null;
+        }
+
+        try
+        {
+            var url = "search?q=" + Uri.EscapeDataString(query);
+            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var candidates = await DeserializeBoundedAsync<List<LrcItem>>(response, ct).ConfigureAwait(false);
+            if (candidates is null || candidates.Count == 0)
+            {
+                return null;
+            }
+
+            LrcItem? best = null;
+            var bestScore = double.MaxValue;
+
+            foreach (var candidate in candidates)
+            {
+                if (candidate is null || string.IsNullOrWhiteSpace(candidate.SyncedLyrics))
+                {
+                    continue;
+                }
+
+                // Guard against unrelated songs when using free-text search: require reasonable duration match if known.
+                if (durationSeconds > 0 && candidate.Duration is > 0 && Math.Abs(candidate.Duration.Value - durationSeconds) > 12)
+                {
+                    continue;
+                }
+
+                var score = ScoreCandidate(candidate, artist, title, durationSeconds);
+                if (best is null || score < bestScore)
+                {
+                    best = candidate;
+                    bestScore = score;
+                }
+            }
+
+            return best;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<LyricsResult?> TryFetchNetEaseAsync(string artist, string title, int durationSeconds, CancellationToken ct)
+    {
+        var query = artist.Length > 0 ? $"{artist} {title}" : title;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return null;
+        }
+
+        try
+        {
+            var searchUrl = "api/search/get/web?s=" + Uri.EscapeDataString(query) + "&type=1&limit=8";
+            using var searchResponse = await NetEaseHttp.GetAsync(searchUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!searchResponse.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var searchPayload = await DeserializeBoundedAsync<NetEaseSearchResponse>(searchResponse, ct).ConfigureAwait(false);
+            var songs = searchPayload?.Result?.Songs;
+            if (songs is null || songs.Count == 0)
+            {
+                return null;
+            }
+
+            // Rank candidates by duration proximity + title/artist similarity.
+            var ranked = new List<(NetEaseSong Song, double Score)>(songs.Count);
+            foreach (var song in songs)
+            {
+                if (song is null || song.Id <= 0)
+                {
+                    continue;
+                }
+
+                var songDurationSec = song.DurationMs > 0 ? song.DurationMs / 1000.0 : 0;
+                if (durationSeconds > 0 && songDurationSec > 0 && Math.Abs(songDurationSec - durationSeconds) > 12)
+                {
+                    continue;
+                }
+
+                var score = songDurationSec > 0 && durationSeconds > 0
+                    ? Math.Abs(songDurationSec - durationSeconds)
+                    : 60;
+
+                if (title.Length > 0 && !string.Equals(Normalize(song.Name), title, StringComparison.OrdinalIgnoreCase))
+                {
+                    score += 3;
+                }
+
+                var artistMatched = false;
+                if (artist.Length > 0 && song.Artists is not null)
+                {
+                    foreach (var a in song.Artists)
+                    {
+                        var aName = Normalize(a?.Name);
+                        if (aName.Length > 0 && (aName.Contains(artist, StringComparison.OrdinalIgnoreCase)
+                            || artist.Contains(aName, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            artistMatched = true;
+                            break;
+                        }
+                    }
+
+                    if (!artistMatched)
+                    {
+                        score += 2;
+                    }
+                }
+
+                ranked.Add((song, score));
+            }
+
+            if (ranked.Count == 0)
+            {
+                return null;
+            }
+
+            ranked.Sort((a, b) => a.Score.CompareTo(b.Score));
+
+            // Try top 2 matches in case the first candidate has no synced LRC.
+            var attempts = Math.Min(2, ranked.Count);
+            for (var i = 0; i < attempts; i++)
+            {
+                var songId = ranked[i].Song.Id;
+                var lyricUrl = $"api/song/lyric?id={songId.ToString(CultureInfo.InvariantCulture)}&lv=1&kv=1&tv=-1";
+                using var lyricResponse = await NetEaseHttp.GetAsync(lyricUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (!lyricResponse.IsSuccessStatusCode)
+                {
+                    continue;
+                }
+
+                var lyricPayload = await DeserializeBoundedAsync<NetEaseLyricResponse>(lyricResponse, ct).ConfigureAwait(false);
+                var rawLrc = lyricPayload?.Lrc?.Lyric;
+                if (string.IsNullOrWhiteSpace(rawLrc))
+                {
+                    continue;
+                }
+
+                var lines = ParseLrc(rawLrc);
+                if (lines.Count > 0)
+                {
+                    return new LyricsResult { Lines = lines };
+                }
+            }
+
+            return null;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -785,5 +990,50 @@ public sealed class LyricsService
 
         [JsonPropertyName("x")]
         public string? Text { get; set; }
+    }
+
+    private sealed class NetEaseSearchResponse
+    {
+        [JsonPropertyName("result")]
+        public NetEaseSearchResult? Result { get; set; }
+    }
+
+    private sealed class NetEaseSearchResult
+    {
+        [JsonPropertyName("songs")]
+        public List<NetEaseSong>? Songs { get; set; }
+    }
+
+    private sealed class NetEaseSong
+    {
+        [JsonPropertyName("id")]
+        public long Id { get; set; }
+
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
+        [JsonPropertyName("duration")]
+        public long DurationMs { get; set; }
+
+        [JsonPropertyName("artists")]
+        public List<NetEaseArtist>? Artists { get; set; }
+    }
+
+    private sealed class NetEaseArtist
+    {
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+    }
+
+    private sealed class NetEaseLyricResponse
+    {
+        [JsonPropertyName("lrc")]
+        public NetEaseLrcBlock? Lrc { get; set; }
+    }
+
+    private sealed class NetEaseLrcBlock
+    {
+        [JsonPropertyName("lyric")]
+        public string? Lyric { get; set; }
     }
 }

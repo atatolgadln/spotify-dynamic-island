@@ -13,8 +13,7 @@
 
 <br />
 
-<!-- Drag & drop a 15-second MP4/GIF into a GitHub Issue/PR, copy the generated URL, and paste it below -->
-<!-- <video src="YOUR_DEMO_VIDEO_URL" controls autoplay loop muted width="760"></video> -->
+<img src="Assets/demo.gif" alt="Spotify Dynamic Island Demo" width="800" />
 
 </div>
 

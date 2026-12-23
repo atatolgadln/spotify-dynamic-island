@@ -396,7 +396,16 @@ public sealed class MediaService : IDisposable
     }
 
     private static bool IsSpotifySession(GlobalSystemMediaTransportControlsSession s) =>
-        s.SourceAppUserModelId?.Contains("spotify", StringComparison.OrdinalIgnoreCase) == true;
+        IsSpotifyAppId(s.SourceAppUserModelId);
+
+    /// <summary>
+    /// True when an SMTC SourceAppUserModelId belongs to Spotify (e.g. "Spotify.exe",
+    /// "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"). Shared with the lyrics gate so only
+    /// Spotify tracks ever fetch or show lyrics.
+    /// </summary>
+    public static bool IsSpotifyAppId(string? sourceAppId) =>
+        !string.IsNullOrWhiteSpace(sourceAppId) &&
+        sourceAppId.Contains("spotify", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSessionPlaying(GlobalSystemMediaTransportControlsSession s)
     {

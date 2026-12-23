@@ -600,11 +600,7 @@ namespace SpotifyDynamicIsland
 
             if (trackChanged || track is null)
             {
-                CancelLyricsRequest();
-                _lyrics = new LyricsResult();
-                _lyricLines = (string.Empty, string.Empty, string.Empty);
-                _activeLyricIndex = -1;
-                _renderedLyricIndex = int.MinValue;
+                ResetLyricsState();
 
                 // Cancel any in-flight seek before the new track's timeline takes over.
                 if (_isSeeking)
@@ -615,11 +611,7 @@ namespace SpotifyDynamicIsland
             else if (sourceChanged || sessionMovedWithoutSourceChange)
             {
                 // Same metadata, different session: lyrics belong to the other app; re-fetch for the new one.
-                CancelLyricsRequest();
-                _lyrics = new LyricsResult();
-                _lyricLines = (string.Empty, string.Empty, string.Empty);
-                _activeLyricIndex = -1;
-                _renderedLyricIndex = int.MinValue;
+                ResetLyricsState();
                 trackChanged = true;
             }
 
@@ -684,7 +676,10 @@ namespace SpotifyDynamicIsland
             }
 
             // ---- Kick off lyrics fetch for the new track ----
-            if (track is not null && trackChanged && !string.IsNullOrWhiteSpace(track.Title))
+            // Lyrics are a Spotify-only feature: non-Spotify sessions (Disney+, Chrome, Edge, ...)
+            // must never touch LyricsService (no disk/memory cache lookup, no network) and must
+            // never inherit a previous track's lyrics.
+            if (IsSpotifyTrack(track) && trackChanged && !string.IsNullOrWhiteSpace(track!.Title))
             {
                 // Start from a clean cancellation token: the previous request was cancelled above.
                 CancellationTokenSource cts = new();
@@ -699,6 +694,40 @@ namespace SpotifyDynamicIsland
 
         }
 
+        /// <summary>
+        /// Only Spotify tracks are eligible for lyrics (fetching and display).
+        /// </summary>
+        private bool IsSpotifyTrack(TrackInfo? track) =>
+            track is not null && MediaService.IsSpotifyAppId(track.SourceAppId);
+
+        /// <summary>
+        /// Cancels any in-flight lyrics request and clears every piece of lyric state.
+        /// Must be called on the UI thread. The rendered lyric slots are emptied immediately
+        /// so no stale line can linger (e.g. while the LyricsArea is already collapsed).
+        /// </summary>
+        private void ResetLyricsState()
+        {
+            CancelLyricsRequest();
+            _lyrics = new LyricsResult();
+            _lyricLines = (string.Empty, string.Empty, string.Empty);
+            _activeLyricIndex = -1;
+            ClearRenderedLyricLine();
+        }
+
+        private void ClearRenderedLyricLine()
+        {
+            if (_renderedLyricIndex == int.MinValue &&
+                CurrentLyricA.Text.Length == 0 &&
+                CurrentLyricB.Text.Length == 0)
+            {
+                return;
+            }
+
+            _renderedLyricIndex = int.MinValue;
+            _lyricLines = (string.Empty, string.Empty, string.Empty);
+            ApplySingleLyricCrossfade(force: true, string.Empty);
+        }
+
         private async Task FetchLyricsAsync(
             string artist,
             string title,
@@ -707,6 +736,14 @@ namespace SpotifyDynamicIsland
             string requestedKey,
             CancellationTokenSource cts)
         {
+            // Defensive gate: never hit LyricsService (cache or network) for a non-Spotify track,
+            // even if a fetch was somehow scheduled without going through the ApplyTrack check.
+            TrackInfo? requestedTrack = _track;
+            if (!IsSpotifyTrack(requestedTrack) || !string.Equals(requestedTrack!.TrackKey, requestedKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             LyricsResult result = new();
             try
             {
@@ -739,6 +776,12 @@ namespace SpotifyDynamicIsland
                 }
 
                 if (!string.Equals(_trackKey, requestedKey, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                // The active track may have changed to a non-Spotify session while the request was in flight.
+                if (!IsSpotifyTrack(_track))
                 {
                     return;
                 }
@@ -804,9 +847,15 @@ namespace SpotifyDynamicIsland
 
         private void UpdateLyricsVisibility()
         {
-            bool lyricsEnabled = _track is not null && _lyrics.HasSyncedLyrics && _lyricsEnabledForView;
+            bool lyricsEnabled = IsSpotifyTrack(_track) && _lyrics.HasSyncedLyrics && _lyricsEnabledForView;
 
             LyricsArea.Visibility = lyricsEnabled ? Visibility.Visible : Visibility.Collapsed;
+            if (!lyricsEnabled)
+            {
+                // Never leave a stale line in the (possibly hidden) lyric slots.
+                ClearRenderedLyricLine();
+            }
+
             LyricsToggle.IsChecked = _lyricsEnabledForView;
 
             if (_isExpanded)
@@ -825,20 +874,19 @@ namespace SpotifyDynamicIsland
 
         private void UpdateLyricLines(bool force)
         {
-            if (_track is null || !_lyrics.HasSyncedLyrics || !_lyricsEnabledForView)
+            TrackInfo? track = _track;
+            if (!IsSpotifyTrack(track) || !_lyrics.HasSyncedLyrics || !_lyricsEnabledForView)
             {
                 if (force || _renderedLyricIndex != int.MinValue)
                 {
-                    _renderedLyricIndex = int.MinValue;
-                    _lyricLines = (string.Empty, string.Empty, string.Empty);
-                    ApplySingleLyricCrossfade(force: true, string.Empty);
+                    ClearRenderedLyricLine();
                 }
 
                 return;
             }
 
             IReadOnlyList<LyricLine> lines = _lyrics.Lines;
-            TimeSpan position = _track.GetInterpolatedPosition();
+            TimeSpan position = track!.GetInterpolatedPosition();
             int index = LyricsService.FindActiveLineIndex(lines, position, _settings.LyricsOffsetMs);
 
             // Don't fire the fade/fade-in every tick when nothing changed.
@@ -918,7 +966,7 @@ namespace SpotifyDynamicIsland
                 return GetIdleText();
             }
 
-            if (_lyrics.HasSyncedLyrics && _settings.ShowLyricsInCollapsed && _lyricsEnabledForView)
+            if (IsSpotifyTrack(_track) && _lyrics.HasSyncedLyrics && _settings.ShowLyricsInCollapsed && _lyricsEnabledForView)
             {
                 string current = _lyricLines.Current;
                 if (!string.IsNullOrWhiteSpace(current))
@@ -1475,7 +1523,7 @@ namespace SpotifyDynamicIsland
 
         private double GetTargetExpandedHeight()
         {
-            return _track is not null && _lyrics.HasSyncedLyrics && _lyricsEnabledForView
+            return IsSpotifyTrack(_track) && _lyrics.HasSyncedLyrics && _lyricsEnabledForView
                 ? ExpandedHeight
                 : ExpandedHeightCompact;
         }

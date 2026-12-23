@@ -359,6 +359,13 @@ public sealed class LyricsService
                     continue;
                 }
 
+                // When duration is unknown (e.g. TV/movie apps like Disney+ reporting 0:00),
+                // require an actual title match so unrelated songs cannot slip through.
+                if (durationSeconds <= 0 && title.Length > 0 && !IsSameText(Normalize(candidate.TrackName), title))
+                {
+                    continue;
+                }
+
                 var score = ScoreCandidate(candidate, artist, title, durationSeconds);
                 if (best is null || score < bestScore)
                 {
@@ -382,6 +389,13 @@ public sealed class LyricsService
     private static async Task<LrcItem?> TryQuerySearchAsync(string query, string artist, string title, int durationSeconds, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(query))
+        {
+            return null;
+        }
+
+        // Without both artist and duration (typical of TV/video players like Disney+),
+        // free-text search can only produce random false positives.
+        if (durationSeconds <= 0 && string.IsNullOrWhiteSpace(artist))
         {
             return null;
         }
@@ -417,6 +431,11 @@ public sealed class LyricsService
                     continue;
                 }
 
+                if (title.Length > 0 && !IsSameText(Normalize(candidate.TrackName), title))
+                {
+                    continue;
+                }
+
                 var score = ScoreCandidate(candidate, artist, title, durationSeconds);
                 if (best is null || score < bestScore)
                 {
@@ -441,6 +460,12 @@ public sealed class LyricsService
     {
         var query = artist.Length > 0 ? $"{artist} {title}" : title;
         if (string.IsNullOrWhiteSpace(query))
+        {
+            return null;
+        }
+
+        // Without both artist and duration (e.g. Disney+/video sessions), avoid returning random soundtrack tracks.
+        if (durationSeconds <= 0 && string.IsNullOrWhiteSpace(artist))
         {
             return null;
         }
@@ -477,7 +502,7 @@ public sealed class LyricsService
                 var songTitle = Normalize(song.Name);
                 if (title.Length > 0 && !IsSameText(songTitle, title))
                 {
-                    score += 3;
+                    continue;
                 }
 
                 var artistMatched = false;

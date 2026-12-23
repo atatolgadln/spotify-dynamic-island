@@ -55,6 +55,7 @@ public sealed class AudioMeterService : IDisposable
     private AudioFrame _latestFrame;
 
     private string? _targetAppId;
+    private string? _resolvedTargetAppId; // target currently bound to _loopbackClient / _sessionMeter (capture thread)
     private long _lastPollUtcTicks;
     private bool _threadRunning = true;
     private bool _disposed;
@@ -229,6 +230,7 @@ public sealed class AudioMeterService : IDisposable
         }
         _activeTier = 0;
         _loopbackPid = 0;
+        _resolvedTargetAppId = null;
     }
 
     private void WakeCapture()
@@ -242,6 +244,23 @@ public sealed class AudioMeterService : IDisposable
 
     private void EnsureTargetSession(string? target)
     {
+        // Target app changed since the current capture handle was opened -> tear down
+        // immediately so the visualizer switches to the newly displayed app's audio.
+        if (!string.Equals(_resolvedTargetAppId, target, StringComparison.OrdinalIgnoreCase))
+        {
+            TeardownLoopback();
+            ReleaseSessionMeter();
+            lock (_gate)
+            {
+                _activeTier = 0;
+                _loopbackPid = 0;
+                _loopbackFailed = 0;
+                _lastResolveUtcTicks = 0;
+                _resolvedTargetAppId = target;
+            }
+            ResetAnalysisState();
+        }
+
         // If process loopback is already running for this target, keep it.
         if (_activeTier == 1 && !string.IsNullOrEmpty(target))
         {
@@ -983,6 +1002,23 @@ public sealed class AudioMeterService : IDisposable
                 (re[i], re[j]) = (re[j], re[i]);
                 (im[i], im[j]) = (im[j], im[i]);
             }
+        }
+    }
+
+    private void ResetAnalysisState()
+    {
+        _smoothLevel = 0f;
+        _smoothBass = 0f;
+        _smoothMid = 0f;
+        _smoothHigh = 0f;
+        _smoothBeat = 0f;
+        _rollAvgBass = 0f;
+        _envBass = 0.008f;
+        _envMid = 0.004f;
+        _envHigh = 0.001f;
+        lock (_gate)
+        {
+            _latestFrame = default;
         }
     }
 

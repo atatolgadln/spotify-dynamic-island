@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -19,13 +20,22 @@ namespace SpotifyDynamicIsland.Services;
 /// <summary>
 /// Fetches time-synced lyrics from the free LRCLIB API with a two-level cache
 /// (in-memory + lightweight JSON disk cache) so repeated tracks resolve in under a millisecond
-/// without touching the network.
+/// without touching the network. When LRCLIB only has plain lyrics (or nothing), falls back to the
+/// free, keyless NetEase Cloud Music synced LRC endpoints.
 /// </summary>
 public sealed class LyricsService
 {
     private const string BaseUrl = "https://lrclib.net/api/";
     private const string NetEaseBaseUrl = "https://music.163.com/";
     private const string UserAgent = "SpotifyDynamicIsland/1.1";
+
+    /// <summary>
+    /// Browser-like UA for the NetEase fallback. NetEase's nginx edge answers requests from outside China
+    /// with an encrypted hex blob to obvious bot agents; a regular browser UA gets plain JSON.
+    /// </summary>
+    private const string NetEaseUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(8);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -33,13 +43,16 @@ public sealed class LyricsService
         PropertyNameCaseInsensitive = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         NumberHandling = JsonNumberHandling.AllowReadingFromString,
+        // LRC payloads are full of brackets/quotes; allow the relaxed encoder so non-ASCII (Turkish) lyrics are
+        // serialized verbatim into the on-disk cache instead of as \uXXXX escapes.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     /// <summary>Shared, connection-pooled client throttled by the max concurrent favourites we care about.</summary>
     private static readonly HttpClient Http = CreateHttpClient(BaseUrl);
 
     /// <summary>Fallback client for NetEase Cloud Music synced LRC lookup.</summary>
-    private static readonly HttpClient NetEaseHttp = CreateHttpClient(NetEaseBaseUrl, referer: NetEaseBaseUrl);
+    private static readonly HttpClient NetEaseHttp = CreateNetEaseHttpClient();
 
     /// <summary>Positive results only; drives the &lt;1ms repeat-song path (memory hit or disk hit).</summary>
     private readonly ConcurrentDictionary<string, LyricsResult> _memory = new(StringComparer.Ordinal);
@@ -86,6 +99,22 @@ public sealed class LyricsService
             client.DefaultRequestHeaders.Referrer = new Uri(referer, UriKind.Absolute);
         }
 
+        return client;
+    }
+
+    private static HttpClient CreateNetEaseHttpClient()
+    {
+        // Same hardened handler as the LRCLIB client: fixed host, no auto-redirects, pooled connections.
+        var client = CreateHttpClient(NetEaseBaseUrl, referer: NetEaseBaseUrl);
+
+        // A regular browser UA (instead of "SpotifyDynamicIsland/1.1") is required: from outside China the
+        // NetEase edge answers bot-like agents with an encrypted hex blob instead of JSON.
+        client.DefaultRequestHeaders.Remove("User-Agent");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", NetEaseUserAgent);
+        client.DefaultRequestHeaders.Remove("Accept");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
+        // Web-player context cookie; keeps search/lyric on the plain-JSON code path abroad.
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", "os=pc; appver=2.9.7");
         return client;
     }
 
@@ -202,10 +231,13 @@ public sealed class LyricsService
         }
 
         // 4) Free-text LRCLIB query fallback (more forgiving of diacritics/Turkish characters & artist formatting).
+        //    Keep any plain-only hit: many tracks (e.g. "Reckol - SHAKE IT") only have plainLyrics on LRCLIB,
+        //    and we can still surface those when no provider has a time-synced version.
         var searchTitle = strippedTitle.Length > 0 ? strippedTitle : title;
         var searchArtist = strippedArtist.Length > 0 ? strippedArtist : artist;
         var freeQuery = searchArtist.Length > 0 ? $"{searchArtist} {searchTitle}" : searchTitle;
 
+        string? plainLyricsFallback = null;
         var queryMatch = await TryQuerySearchAsync(freeQuery, searchArtist, searchTitle, durationSeconds, ct).ConfigureAwait(false);
         if (queryMatch is not null)
         {
@@ -214,13 +246,26 @@ public sealed class LyricsService
             {
                 return new LyricsResult { Lines = lines, PlainLyrics = queryMatch.PlainLyrics };
             }
+
+            if (!string.IsNullOrWhiteSpace(queryMatch.PlainLyrics))
+            {
+                plainLyricsFallback = queryMatch.PlainLyrics;
+            }
         }
 
         // 5) NetEase Cloud Music fallback (free, no API key, broad global + Turkish synced LRC catalog).
+        //    Uses the plain-JSON /api/cloudsearch/pc + /api/song/lyric endpoints; /api/search/get/web is not
+        //    usable from outside China (it returns an encrypted hex string in "result").
         var netEaseResult = await TryFetchNetEaseAsync(searchArtist, searchTitle, durationSeconds, ct).ConfigureAwait(false);
         if (netEaseResult is not null && netEaseResult.HasSyncedLyrics)
         {
             return netEaseResult;
+        }
+
+        // 6) Last resort: LRCLIB's unsynced text so the UI can still show lyrics without timestamps.
+        if (plainLyricsFallback is not null)
+        {
+            return new LyricsResult { PlainLyrics = plainLyricsFallback };
         }
 
         return EmptyResult;
@@ -402,15 +447,9 @@ public sealed class LyricsService
 
         try
         {
-            var searchUrl = "api/search/get/web?s=" + Uri.EscapeDataString(query) + "&type=1&limit=8";
-            using var searchResponse = await NetEaseHttp.GetAsync(searchUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!searchResponse.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            var searchPayload = await DeserializeBoundedAsync<NetEaseSearchResponse>(searchResponse, ct).ConfigureAwait(false);
-            var songs = searchPayload?.Result?.Songs;
+            // Plain-JSON web search. (/api/search/get/web returns an encrypted hex blob from outside China and
+            // cannot be deserialized; /api/cloudsearch/pc answers plain JSON everywhere with the same catalog.)
+            var songs = await SearchNetEaseAsync(query, artist, title, ct).ConfigureAwait(false);
             if (songs is null || songs.Count == 0)
             {
                 return null;
@@ -435,7 +474,8 @@ public sealed class LyricsService
                     ? Math.Abs(songDurationSec - durationSeconds)
                     : 60;
 
-                if (title.Length > 0 && !string.Equals(Normalize(song.Name), title, StringComparison.OrdinalIgnoreCase))
+                var songTitle = Normalize(song.Name);
+                if (title.Length > 0 && !IsSameText(songTitle, title))
                 {
                     score += 3;
                 }
@@ -470,12 +510,13 @@ public sealed class LyricsService
 
             ranked.Sort((a, b) => a.Score.CompareTo(b.Score));
 
-            // Try top 2 matches in case the first candidate has no synced LRC.
-            var attempts = Math.Min(2, ranked.Count);
+            // Try the best few matches in case a candidate has no synced LRC (NetEase often lists several
+            // song ids for the same track, some without lyrics).
+            var attempts = Math.Min(3, ranked.Count);
             for (var i = 0; i < attempts; i++)
             {
                 var songId = ranked[i].Song.Id;
-                var lyricUrl = $"api/song/lyric?id={songId.ToString(CultureInfo.InvariantCulture)}&lv=1&kv=1&tv=-1";
+                var lyricUrl = $"api/song/lyric?id={songId.ToString(CultureInfo.InvariantCulture)}&lv=1&kv=1&tv=-1&os=pc";
                 using var lyricResponse = await NetEaseHttp.GetAsync(lyricUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (!lyricResponse.IsSuccessStatusCode)
                 {
@@ -506,6 +547,127 @@ public sealed class LyricsService
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Queries NetEase's plain-JSON search (<c>api/cloudsearch/pc</c>). The primary attempt sends the full query;
+    /// when nothing plausible comes back and diacritics are involved, a diacritic-stripped query is tried too
+    /// (the NetEase index matches "Simarik" where "Şımarık" can miss). Returns the raw song list (possibly empty).
+    /// </summary>
+    private static async Task<List<NetEaseSong>?> SearchNetEaseAsync(string query, string artist, string title, CancellationToken ct)
+    {
+        var songs = await SearchNetEaseCoreAsync(query, ct).ConfigureAwait(false);
+        if (HasPlausibleMatch(songs, artist, title))
+        {
+            return songs;
+        }
+
+        var foldedQuery = Fold(query);
+        if (foldedQuery.Length > 0 && !string.Equals(foldedQuery, query, StringComparison.Ordinal))
+        {
+            var folded = await SearchNetEaseCoreAsync(foldedQuery, ct).ConfigureAwait(false);
+            if (folded is not null && folded.Count > 0)
+            {
+                return folded;
+            }
+        }
+
+        return songs;
+    }
+
+    private static async Task<List<NetEaseSong>?> SearchNetEaseCoreAsync(string query, CancellationToken ct)
+    {
+        var searchUrl = "api/cloudsearch/pc?s=" + Uri.EscapeDataString(query) + "&type=1&limit=8&offset=0";
+        using var searchResponse = await NetEaseHttp.GetAsync(searchUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!searchResponse.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var searchPayload = await DeserializeBoundedAsync<NetEaseSearchPayload>(searchResponse, ct).ConfigureAwait(false);
+        return searchPayload?.Result?.Songs;
+    }
+
+    private static bool HasPlausibleMatch(List<NetEaseSong>? songs, string artist, string title)
+    {
+        if (songs is null || songs.Count == 0)
+        {
+            return false;
+        }
+
+        if (title.Length == 0)
+        {
+            return true;
+        }
+
+        foreach (var song in songs)
+        {
+            if (song is null)
+            {
+                continue;
+            }
+
+            if (IsSameText(Normalize(song.Name), title))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Case/punctuation-insensitive title comparison that also tolerates diacritic differences.</summary>
+    private static bool IsSameText(string a, string b)
+    {
+        if (a.Length == 0 || b.Length == 0)
+        {
+            return false;
+        }
+
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return string.Equals(Fold(a), Fold(b), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Case-fold and strip diacritics/marks ("Şımarık" → "simarik", "Öp" → "op"; also folds 'ı' → "i").</summary>
+    private static string Fold(string? value)
+    {
+        var normalized = Normalize(value);
+        if (normalized.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(normalized.Length);
+        foreach (var rune in normalized.EnumerateRunes())
+        {
+            // Invariant normalization does not decompose these into base + combining mark.
+            if (rune.Value == 'ı')
+            {
+                sb.Append('i');
+                continue;
+            }
+
+            if (rune.Value == 'İ')
+            {
+                sb.Append('I');
+                continue;
+            }
+
+            var formD = rune.ToString().Normalize(NormalizationForm.FormD);
+            foreach (var inner in formD.EnumerateRunes())
+            {
+                if (Rune.GetUnicodeCategory(inner) != UnicodeCategory.NonSpacingMark)
+                {
+                    sb.Append(inner.ToString());
+                }
+            }
+        }
+
+        return sb.ToString().Normalize(NormalizationForm.FormC);
     }
 
     /// <summary>Lower is better: duration proximity dominates, text similarity breaks ties.</summary>
@@ -992,7 +1154,7 @@ public sealed class LyricsService
         public string? Text { get; set; }
     }
 
-    private sealed class NetEaseSearchResponse
+    private sealed class NetEaseSearchPayload
     {
         [JsonPropertyName("result")]
         public NetEaseSearchResult? Result { get; set; }
@@ -1012,10 +1174,11 @@ public sealed class LyricsService
         [JsonPropertyName("name")]
         public string? Name { get; set; }
 
-        [JsonPropertyName("duration")]
+        /// <summary>Song length in milliseconds (cloudsearch/pc calls it "dt"; legacy endpoints used "duration").</summary>
+        [JsonPropertyName("dt")]
         public long DurationMs { get; set; }
 
-        [JsonPropertyName("artists")]
+        [JsonPropertyName("ar")]
         public List<NetEaseArtist>? Artists { get; set; }
     }
 

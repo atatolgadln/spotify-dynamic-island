@@ -829,7 +829,28 @@ public sealed class LyricsService
         }
 
         parsed.Sort(static (a, b) => a.Timestamp.CompareTo(b.Timestamp));
-        return parsed;
+        return StripLeadingCredits(parsed);
+    }
+
+    /// <summary>
+    /// Removes leading NetEase-style CJK credit metadata lines (e.g. "作曲 : ...", "作词 : ...", "编曲 : ...")
+    /// at the very beginning of a track. Stops at the first non-credit line so real lyrics later in the song
+    /// are never touched.
+    /// </summary>
+    private static IReadOnlyList<LyricLine> StripLeadingCredits(List<LyricLine> lines)
+    {
+        var firstLyricIndex = 0;
+        while (firstLyricIndex < lines.Count && LeadingCreditRegex.IsMatch(lines[firstLyricIndex].Text))
+        {
+            firstLyricIndex++;
+        }
+
+        if (firstLyricIndex == 0 || firstLyricIndex >= lines.Count)
+        {
+            return lines;
+        }
+
+        return lines.GetRange(firstLyricIndex, lines.Count - firstLyricIndex);
     }
 
     /// <summary>
@@ -1052,7 +1073,7 @@ public sealed class LyricsService
 
             return new LyricsResult
             {
-                Lines = lines,
+                Lines = StripLeadingCredits(lines),
                 PlainLyrics = envelope.PlainLyrics,
                 FromCache = true,
             };
@@ -1133,6 +1154,9 @@ public sealed class LyricsService
     private static readonly Regex FeatureSplitRegex = new(
         @"\s*(?:,|&|/|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\sx\s).*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+    private static readonly Regex LeadingCreditRegex = new(
+        @"^(?:作[词詞]人?|作曲人?|[编編]曲人?|制[作]人|製作人|混音[师師]?|母[带帶][师師]?|[录錄]音[室师師]?|和[声聲]|[监監]制|出品|发[行]|發行|[统統][筹籌]|文案|封面|演唱|原唱|翻唱|吉他|[贝貝]斯|鼓|[键鍵][盘盤]|弦[乐樂]|[后後]期|[词詞曲编編])\s*[:：]",
+        RegexOptions.Compiled, RegexTimeout);
 
     private sealed class LrcItem
     {

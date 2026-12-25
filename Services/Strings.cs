@@ -23,6 +23,8 @@ public static class Strings
     public static string TooltipPrevMedia => IsTurkish ? "Önceki medya kaynağı (kaydır)" : "Previous media source (scroll)";
     public static string TooltipNextMedia => IsTurkish ? "Sonraki medya kaynağı (kaydır)" : "Next media source (scroll)";
     public static string TooltipToggleLyrics => IsTurkish ? "Şarkı sözlerini göster/gizle" : "Show/hide lyrics";
+    public static string TooltipShowLyrics => IsTurkish ? "Şarkı sözlerini göster" : "Show lyrics";
+    public static string TooltipHideLyrics => IsTurkish ? "Şarkı sözlerini gizle" : "Hide lyrics";
     public static string TooltipHide => IsTurkish ? "Gizle (Alt+D ile tekrar aç)" : "Hide (Alt+D to show again)";
     public static string TooltipShuffle => IsTurkish ? "Karıştır (Shuffle)" : "Shuffle";
     public static string TooltipRepeat => IsTurkish ? "Tekrarla (Repeat)" : "Repeat";

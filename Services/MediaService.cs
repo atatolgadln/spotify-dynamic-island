@@ -887,11 +887,17 @@ public sealed class MediaService : IDisposable
         // All-Media mode.
         if (!ReferenceEquals(sender, _activeSession))
         {
-            // A background session started playing. Spotify gets auto-priority immediately
-            // unless the user explicitly pinned a session.
-            if (IsSessionPlaying(sender) && IsSpotifySession(sender) && _pinnedSession is null && _pinnedSessionId is null)
+            // A background session started playing. Switch immediately if Spotify gets
+            // auto-priority (no manual pin) OR if the currently displayed session is idle/paused
+            // so the island never stays flatlined while another media source is playing.
+            if (IsSessionPlaying(sender))
             {
-                RefreshActiveSession();
+                bool spotifyPriority = IsSpotifySession(sender) && _pinnedSession is null && _pinnedSessionId is null;
+                bool activeIdle = _activeSession is null || !IsSessionPlaying(_activeSession);
+                if (spotifyPriority || activeIdle)
+                {
+                    RefreshActiveSession();
+                }
             }
             return;
         }

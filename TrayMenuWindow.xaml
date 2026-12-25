@@ -426,7 +426,7 @@
                                 Padding="5,1.5"
                                 VerticalAlignment="Center">
                             <TextBlock x:Name="UpdateBadgeText"
-                                       Text="v1.2.2"
+                                       Text="v1.2.3"
                                        FontFamily="{StaticResource UiTextFont}"
                                        FontSize="10.5"
                                        Foreground="#9A9AA6" />

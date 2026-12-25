@@ -34,10 +34,10 @@ namespace SpotifyDynamicIsland
         private const double CollapsedHeight = 30;
         private const double CollapsedCorner = 15;
 
-        private const double ExpandedWidth = 396;
-        private const double ExpandedHeight = 190;
-        private const double ExpandedHeightCompact = 152;
-        private const double ExpandedCorner = 28;
+        private const double ExpandedWidth = 372;
+        private const double ExpandedHeight = 204;
+        private const double ExpandedHeightCompact = 172;
+        private const double ExpandedCorner = 26;
 
         // ---- Timings --------------------------------------------------------
         private const int ExpandDelayMs = 100;
@@ -817,6 +817,7 @@ namespace SpotifyDynamicIsland
             }
 
             LyricsToggle.IsChecked = _lyricsEnabledForView;
+            LyricsToggle.ToolTip = _lyricsEnabledForView ? Strings.TooltipHideLyrics : Strings.TooltipShowLyrics;
 
             if (_isExpanded)
             {
@@ -1820,8 +1821,8 @@ namespace SpotifyDynamicIsland
                 CollapsedArtClip.RadiusY = 5;
                 CollapsedArtClip.Rect = new Rect(0, 0, CollapsedArtFrame.Width, CollapsedArtFrame.Height);
 
-                ExpandedArtClip.RadiusX = 5;
-                ExpandedArtClip.RadiusY = 5;
+                ExpandedArtClip.RadiusX = 8;
+                ExpandedArtClip.RadiusY = 8;
                 ExpandedArtClip.Rect = new Rect(0, 0, ExpandedArtFrame.Width, ExpandedArtFrame.Height);
             }
             catch

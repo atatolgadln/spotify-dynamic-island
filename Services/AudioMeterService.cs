@@ -14,10 +14,11 @@ namespace SpotifyDynamicIsland.Services;
 ///
 /// Capture tiers (best first):
 ///  Tier 1 — Process Loopback capture (Win10 21H1+ / Win11): raw PCM of the
-///           target app's audio tree, FFT-analysed into frequency bands.
+///           target app's root process tree, FFT-analysed into frequency bands.
 ///  Tier 2 — Per-session IAudioMeterInformation.GetPeakValue() when loopback is
 ///           unavailable (isolated to the target app's session).
-///  Tier 3 — Global default-render-endpoint peak meter (fallback).
+/// When no matching target session is found, outputs silence instead of falling
+/// back to the global system mixer so other apps' audio never leaks into the wave.
 /// </summary>
 public sealed class AudioMeterService : IDisposable
 {
@@ -30,14 +31,21 @@ public sealed class AudioMeterService : IDisposable
 
     // Audio capture stays hot only while actively polled.
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan NoSessionRetryInterval = TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan LoopbackFailureCooldown = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LoopbackSilentRevalidateAfter = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan LoopbackRevalidateInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan Tier2UpgradeInterval = TimeSpan.FromMilliseconds(2500);
 
     // COM GUIDs / constants
     private static readonly Guid IID_IAudioClient = new("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
     private static readonly Guid CLSID_MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
-    private static readonly Guid IID_IAudioMeterInformation = new("C02216F6-8C67-4B5B-9D00-D008E73E0064");
     private static readonly Guid IID_IAudioSessionManager2 = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
 
     private const uint CLSCTX_ALL = 0x17;
+    private const int DEVICE_STATE_ACTIVE = 0x00000001;
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
 
     // AUDCLNT stream flags
     private const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
@@ -60,20 +68,22 @@ public sealed class AudioMeterService : IDisposable
     private bool _threadRunning = true;
     private bool _disposed;
 
-    private int _activeTier; // 1, 2 or 3
-    private long _lastResolveUtcTicks; // throttle session re-resolution (~1.5s)
+    private int _activeTier; // 0 (none/silent), 1 (loopback) or 2 (session meter)
+    private long _lastResolveUtcTicks; // throttle session re-resolution
+    private long _lastRevalidateUtcTicks; // throttle silent loopback / Tier 2 upgrade checks
 
     // Tier 1 loopback state (owned by the capture thread).
     private IAudioClientLoopback? _loopbackClient;
     private IAudioCaptureClient? _captureClient;
-    private int _loopbackPid;
-    private int _loopbackFailed; // set once a loopback init error is observed for current pid
+    private int _loopbackPid; // PID actually bound to process loopback (usually root)
+    private int _loopbackSessionPid; // session PID that triggered the current loopback
+    private int _loopbackFailedPid;
+    private long _loopbackFailedUntilUtcTicks;
+    private long _loopbackLastNonSilentUtcTicks;
 
-    // Tier 2/3 per-session meter handles.
+    // Tier 2 per-session meter handles.
     private IAudioSessionControl2? _sessionControl;
     private IAudioMeterInformation? _sessionMeter;
-    private IMMDevice? _endpointDevice;
-    private IAudioMeterInformation? _endpointMeter;
 
     // Audio analysis state.
     private readonly double[] _fftReal = new double[FftSize];
@@ -125,9 +135,12 @@ public sealed class AudioMeterService : IDisposable
                 return;
             }
             _targetAppId = normalized;
-            _loopbackFailed = 0;
+            _loopbackFailedPid = 0;
+            _loopbackFailedUntilUtcTicks = 0;
             _loopbackPid = 0;
+            _loopbackSessionPid = 0;
             _lastResolveUtcTicks = 0;
+            _lastRevalidateUtcTicks = 0;
         }
         WakeCapture();
     }
@@ -157,7 +170,6 @@ public sealed class AudioMeterService : IDisposable
         try { _captureThread.Join(1500); } catch { }
         TeardownLoopback();
         ReleaseSessionMeter();
-        ReleaseEndpointMeter();
         _wake.Dispose();
     }
 
@@ -220,11 +232,12 @@ public sealed class AudioMeterService : IDisposable
         else
         {
             ReleaseSessionMeter();
-            ReleaseEndpointMeter();
         }
         _activeTier = 0;
         _loopbackPid = 0;
+        _loopbackSessionPid = 0;
         _resolvedTargetAppId = null;
+        ResetAnalysisState();
     }
 
     private void WakeCapture()
@@ -233,11 +246,13 @@ public sealed class AudioMeterService : IDisposable
     }
 
     // =====================================================================
-    //  Target session resolution (Tier 2 / Tier 3 meter handles)
+    //  Target session resolution (all active render endpoints, Tier 1 / 2)
     // =====================================================================
 
     private void EnsureTargetSession(string? target)
     {
+        long now = DateTime.UtcNow.Ticks;
+
         // Target app changed since the current capture handle was opened -> tear down
         // immediately so the visualizer switches to the newly displayed app's audio.
         if (!string.Equals(_resolvedTargetAppId, target, StringComparison.OrdinalIgnoreCase))
@@ -248,32 +263,131 @@ public sealed class AudioMeterService : IDisposable
             {
                 _activeTier = 0;
                 _loopbackPid = 0;
-                _loopbackFailed = 0;
+                _loopbackSessionPid = 0;
+                _loopbackFailedPid = 0;
+                _loopbackFailedUntilUtcTicks = 0;
+                _loopbackLastNonSilentUtcTicks = now;
                 _lastResolveUtcTicks = 0;
+                _lastRevalidateUtcTicks = 0;
                 _resolvedTargetAppId = target;
             }
             ResetAnalysisState();
         }
 
-        // If process loopback is already running for this target, keep it.
-        if (_activeTier == 1 && !string.IsNullOrEmpty(target))
+        if (string.IsNullOrEmpty(target))
         {
             return;
+        }
+
+        // If process loopback is already running, keep it unless the PID exited or stayed
+        // continuously silent long enough to check for a newer/more active matching session.
+        if (_activeTier == 1)
+        {
+            bool alive = _loopbackPid > 0 && IsProcessAlive(_loopbackPid);
+            if (!alive)
+            {
+                TeardownLoopback();
+                ResetAnalysisState();
+                lock (_gate)
+                {
+                    _loopbackPid = 0;
+                    _loopbackSessionPid = 0;
+                    _loopbackFailedPid = 0;
+                    _loopbackFailedUntilUtcTicks = 0;
+                    _lastResolveUtcTicks = 0;
+                }
+            }
+            else
+            {
+                long lastAudio;
+                long lastReval;
+                lock (_gate)
+                {
+                    lastAudio = _loopbackLastNonSilentUtcTicks;
+                    lastReval = _lastRevalidateUtcTicks;
+                }
+
+                if (now - lastAudio < LoopbackSilentRevalidateAfter.Ticks ||
+                    now - lastReval < LoopbackRevalidateInterval.Ticks)
+                {
+                    return;
+                }
+
+                lock (_gate)
+                {
+                    _lastRevalidateUtcTicks = now;
+                }
+
+                // Only rebind if a different active matching session appeared so a genuinely
+                // quiet/paused track does not churn loopback handles.
+                int candidatePid = -1;
+                IAudioSessionControl2? candidateControl = null;
+                IAudioMeterInformation? candidateMeter = null;
+                TryFindTargetSession(target, ref candidatePid, ref candidateControl, ref candidateMeter);
+
+                if (candidateControl is null || candidateMeter is null || candidatePid <= 0)
+                {
+                    if (candidateControl is not null)
+                    {
+                        try { Marshal.ReleaseComObject(candidateControl); } catch { }
+                    }
+                    return;
+                }
+
+                int candidateRoot = ResolveRootProcessId(candidatePid);
+                if (candidatePid == _loopbackSessionPid || candidateRoot == _loopbackPid)
+                {
+                    try { Marshal.ReleaseComObject(candidateControl); } catch { }
+                    return;
+                }
+
+                if (TryStartLoopbackForSession(candidatePid, candidateRoot, out IAudioClientLoopback? newClient, out IAudioCaptureClient? newCapture, out int newBoundPid))
+                {
+                    try { Marshal.ReleaseComObject(candidateControl); } catch { }
+                    TeardownLoopback();
+                    ResetAnalysisState();
+                    lock (_gate)
+                    {
+                        _activeTier = 1;
+                        _loopbackPid = newBoundPid;
+                        _loopbackSessionPid = candidatePid;
+                        _loopbackClient = newClient;
+                        _captureClient = newCapture;
+                        _loopbackLastNonSilentUtcTicks = now;
+                    }
+                    return;
+                }
+
+                try { Marshal.ReleaseComObject(candidateControl); } catch { }
+                return;
+            }
         }
 
         if (_activeTier == 2 && _sessionMeter is not null && SessionStillValid(target))
         {
-            return;
-        }
-
-        // Throttle full re-resolution to ~1.5s so we don't enumerate the session
-        // table on every 15ms poll while in fallback tiers.
-        lock (_gate)
-        {
-            long now = DateTime.UtcNow.Ticks;
-            if (_activeTier == 2 || _activeTier == 3)
+            // Periodically retry upgrading from Tier 2 to Tier 1 once any loopback cooldown expires.
+            long lastUpgrade;
+            lock (_gate)
             {
-                if (now - _lastResolveUtcTicks < IdleTimeout.Ticks)
+                lastUpgrade = _lastRevalidateUtcTicks;
+            }
+
+            if (now - lastUpgrade < Tier2UpgradeInterval.Ticks)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _lastRevalidateUtcTicks = now;
+            }
+        }
+        else if (_activeTier == 0)
+        {
+            // Retry quickly while waiting for a freshly started app to register its WASAPI session.
+            lock (_gate)
+            {
+                if (now - _lastResolveUtcTicks < NoSessionRetryInterval.Ticks)
                 {
                     return;
                 }
@@ -281,48 +395,157 @@ public sealed class AudioMeterService : IDisposable
             }
         }
 
-        // Resolve the best matching session.
+        // Resolve the best matching session across all active render endpoints.
         int pid = -1;
         IAudioSessionControl2? control = null;
         IAudioMeterInformation? meter = null;
         TryFindTargetSession(target, ref pid, ref control, ref meter);
 
-        if (control is not null && meter is not null && pid > 0 && TryStartLoopback(pid, out IAudioClientLoopback? client, out IAudioCaptureClient? capture))
+        if (control is not null && meter is not null && pid > 0)
         {
-            try { Marshal.ReleaseComObject(control); } catch { }
-            lock (_gate)
+            int rootPid = ResolveRootProcessId(pid);
+            if (TryStartLoopbackForSession(pid, rootPid, out IAudioClientLoopback? client, out IAudioCaptureClient? capture, out int boundPid))
             {
-                _activeTier = 1;
-                _loopbackPid = pid;
-                _loopbackClient = client;
-                _captureClient = capture;
+                try { Marshal.ReleaseComObject(control); } catch { }
+                ReleaseSessionMeter();
+                lock (_gate)
+                {
+                    _activeTier = 1;
+                    _loopbackPid = boundPid;
+                    _loopbackSessionPid = pid;
+                    _loopbackClient = client;
+                    _captureClient = capture;
+                    _loopbackLastNonSilentUtcTicks = now;
+                    _lastRevalidateUtcTicks = now;
+                }
+                return;
             }
-            ReleaseSessionMeter();
-            ReleaseEndpointMeter();
-            return;
-        }
 
-        if (meter is not null)
-        {
             ReleaseSessionMeter();
             lock (_gate)
             {
                 _activeTier = 2;
                 _sessionControl = control;
                 _sessionMeter = meter;
+                _lastRevalidateUtcTicks = now;
             }
-            ReleaseEndpointMeter();
             return;
         }
 
-        // Tier 3: default render endpoint global meter.
-        if (_endpointMeter is null)
+        if (control is not null)
         {
-            EnsureEndpointMeter();
+            try { Marshal.ReleaseComObject(control); } catch { }
         }
+
+        // No matching session on any active render device -> stay silent (never leak global mixer audio).
+        ReleaseSessionMeter();
         lock (_gate)
         {
-            _activeTier = 3;
+            _activeTier = 0;
+        }
+        ResetAnalysisState();
+    }
+
+    private bool TryStartLoopbackForSession(
+        int sessionPid,
+        int rootPid,
+        out IAudioClientLoopback? client,
+        out IAudioCaptureClient? capture,
+        out int boundPid)
+    {
+        if (TryStartLoopback(rootPid, out client, out capture))
+        {
+            boundPid = rootPid;
+            return true;
+        }
+
+        if (rootPid != sessionPid && TryStartLoopback(sessionPid, out client, out capture))
+        {
+            boundPid = sessionPid;
+            return true;
+        }
+
+        client = null;
+        capture = null;
+        boundPid = 0;
+        return false;
+    }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById(pid);
+            return !proc.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Walks up parent processes with the same executable name so process loopback captures
+    /// the target application's entire process tree (e.g., main chrome.exe / Spotify.exe)
+    /// rather than a single transient audio subprocess.
+    /// </summary>
+    private static int ResolveRootProcessId(int pid)
+    {
+        if (pid <= 0)
+        {
+            return pid;
+        }
+
+        nint snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE)
+        {
+            return pid;
+        }
+
+        try
+        {
+            var map = new Dictionary<int, (int ParentPid, string ExeName)>();
+            var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+
+            if (Process32FirstW(snapshot, ref entry))
+            {
+                do
+                {
+                    int entryPid = (int)entry.th32ProcessID;
+                    int parentPid = (int)entry.th32ParentProcessID;
+                    string exe = entry.szExeFile ?? string.Empty;
+                    map[entryPid] = (parentPid, exe);
+                }
+                while (Process32NextW(snapshot, ref entry));
+            }
+
+            if (!map.TryGetValue(pid, out var current) || string.IsNullOrEmpty(current.ExeName))
+            {
+                return pid;
+            }
+
+            string targetExe = current.ExeName;
+            int rootPid = pid;
+            var visited = new HashSet<int> { pid };
+
+            while (current.ParentPid > 0 &&
+                   visited.Add(current.ParentPid) &&
+                   map.TryGetValue(current.ParentPid, out var parent) &&
+                   string.Equals(parent.ExeName, targetExe, StringComparison.OrdinalIgnoreCase))
+            {
+                rootPid = current.ParentPid;
+                current = parent;
+            }
+
+            return rootPid;
+        }
+        catch
+        {
+            return pid;
+        }
+        finally
+        {
+            CloseHandle(snapshot);
         }
     }
 
@@ -349,8 +572,9 @@ public sealed class AudioMeterService : IDisposable
     }
 
     /// <summary>
-    /// Enumerates active render sessions and picks the one whose session id /
-    /// process name best matches the SMTC SourceAppId.
+    /// Enumerates sessions across ALL active render endpoints and picks the one whose
+    /// session id / process name best matches the SMTC SourceAppId (preferring active
+    /// sessions and highest peak so per-app device routing never drops the match).
     /// </summary>
     private void TryFindTargetSession(
         string? target,
@@ -359,13 +583,18 @@ public sealed class AudioMeterService : IDisposable
         ref IAudioMeterInformation? outMeter)
     {
         IMMDeviceEnumerator? enumerator = null;
-        IMMDevice? device = null;
-        IAudioSessionManager2? manager = null;
+        IMMDeviceCollection? devices = null;
 
         if (string.IsNullOrWhiteSpace(target))
         {
             return;
         }
+
+        IAudioSessionControl2? bestControl = null;
+        IAudioMeterInformation? bestMeter = null;
+        int bestPid = -1;
+        float bestPeak = -1f;
+        int bestState = -1;
 
         try
         {
@@ -374,44 +603,50 @@ public sealed class AudioMeterService : IDisposable
             {
                 return;
             }
-            int hr = enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out device);
-            if (hr != 0 || device is null)
+
+            int hr = enumerator.EnumAudioEndpoints(0 /* eRender */, DEVICE_STATE_ACTIVE, out devices);
+            if (hr != 0 || devices is null)
+            {
+                return;
+            }
+
+            if (devices.GetCount(out uint deviceCount) != 0 || deviceCount == 0)
             {
                 return;
             }
 
             Guid sessionMgrIid = IID_IAudioSessionManager2;
-            hr = device.Activate(ref sessionMgrIid, (int)CLSCTX_ALL, IntPtr.Zero, out object? mgrObj);
-            if (hr != 0 || mgrObj is not IAudioSessionManager2 mgr)
+
+            for (uint d = 0; d < deviceCount; d++)
             {
-                return;
-            }
-            manager = mgr;
-
-            IAudioSessionEnumerator? sessions = null;
-            try
-            {
-                hr = manager.GetSessionEnumerator(out sessions);
-                if (hr != 0 || sessions is null)
-                {
-                    return;
-                }
-
-                int count;
-                if (sessions.GetCount(out count) != 0)
-                {
-                    return;
-                }
-
-                // Best (state==active, highest peak) browser session wins for browser targets.
-                IAudioSessionControl2? bestControl = null;
-                IAudioMeterInformation? bestMeter = null;
-                int bestPid = -1;
-                float bestPeak = -1f;
-                int bestState = -1;
-
+                IMMDevice? device = null;
+                IAudioSessionManager2? manager = null;
+                IAudioSessionEnumerator? sessions = null;
                 try
                 {
+                    if (devices.Item(d, out device) != 0 || device is null)
+                    {
+                        continue;
+                    }
+
+                    hr = device.Activate(ref sessionMgrIid, (int)CLSCTX_ALL, IntPtr.Zero, out object? mgrObj);
+                    if (hr != 0 || mgrObj is not IAudioSessionManager2 mgr)
+                    {
+                        continue;
+                    }
+                    manager = mgr;
+
+                    hr = manager.GetSessionEnumerator(out sessions);
+                    if (hr != 0 || sessions is null)
+                    {
+                        continue;
+                    }
+
+                    if (sessions.GetCount(out int count) != 0)
+                    {
+                        continue;
+                    }
+
                     for (int i = 0; i < count; i++)
                     {
                         if (sessions.GetSession(i, out IAudioSessionControl? controlObj) != 0 || controlObj is null)
@@ -480,27 +715,35 @@ public sealed class AudioMeterService : IDisposable
                             }
                         }
                     }
-
-                    if (bestControl is not null && bestMeter is not null)
-                    {
-                        outControl = bestControl;
-                        outMeter = bestMeter;
-                        outPid = bestPid;
-                        bestControl = null;
-                        bestMeter = null;
-                    }
+                }
+                catch
+                {
+                    // Skip broken/hot-unplugged endpoints and keep checking the others.
                 }
                 finally
                 {
-                    if (bestControl is not null)
+                    if (sessions is not null)
                     {
-                        try { Marshal.ReleaseComObject(bestControl); } catch { }
+                        try { Marshal.ReleaseComObject(sessions); } catch { }
+                    }
+                    if (manager is not null)
+                    {
+                        try { Marshal.ReleaseComObject(manager); } catch { }
+                    }
+                    if (device is not null)
+                    {
+                        try { Marshal.ReleaseComObject(device); } catch { }
                     }
                 }
             }
-            finally
+
+            if (bestControl is not null && bestMeter is not null)
             {
-                if (sessions is not null) Marshal.ReleaseComObject(sessions);
+                outControl = bestControl;
+                outMeter = bestMeter;
+                outPid = bestPid;
+                bestControl = null;
+                bestMeter = null;
             }
         }
         catch
@@ -509,9 +752,18 @@ public sealed class AudioMeterService : IDisposable
         }
         finally
         {
-            if (manager is not null) Marshal.ReleaseComObject(manager);
-            if (device is not null) Marshal.ReleaseComObject(device);
-            if (enumerator is not null) Marshal.ReleaseComObject(enumerator);
+            if (bestControl is not null)
+            {
+                try { Marshal.ReleaseComObject(bestControl); } catch { }
+            }
+            if (devices is not null)
+            {
+                try { Marshal.ReleaseComObject(devices); } catch { }
+            }
+            if (enumerator is not null)
+            {
+                try { Marshal.ReleaseComObject(enumerator); } catch { }
+            }
         }
     }
 
@@ -567,9 +819,17 @@ public sealed class AudioMeterService : IDisposable
             return true;
         }
 
-        // 3) Browser AUMID prefixes (Chrome._crx_..., MSEdge._crx_...).
+        // 3) Browser AUMID prefixes (Chrome._crx_..., MSEdge._crx_...) and known app tokens.
         foreach (string token in KnownTargetTokens(tLower))
         {
+            // Guard against silent background WebView2 hosts hijacking regular Edge sessions.
+            if (string.Equals(token, "msedge", StringComparison.Ordinal) &&
+                (procName.Contains("webview2", StringComparison.Ordinal) ||
+                 sessionIdLower.Contains("webview2", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
             if (procName.Length > 0 && procName.Contains(token, StringComparison.Ordinal))
             {
                 return true;
@@ -585,9 +845,12 @@ public sealed class AudioMeterService : IDisposable
 
     private static IEnumerable<string> KnownTargetTokens(string targetLower)
     {
-        if (targetLower.Contains("spotify")) return new[] { "spotify" };
+        if (targetLower.Contains("spotify") || targetLower.Contains("account_prod@microsoft.com"))
+            return new[] { "spotify" };
         if (targetLower.Contains("chrome")) return new[] { "chrome" };
-        if (targetLower.Contains("msedge") || targetLower.Contains("edge")) return new[] { "msedge", "msedgewebview2" };
+        if (targetLower.Contains("msedgewebview2") || targetLower.Contains("webview2"))
+            return new[] { "msedgewebview2" };
+        if (targetLower.Contains("msedge") || targetLower.Contains("edge")) return new[] { "msedge" };
         if (targetLower.Contains("firefox")) return new[] { "firefox" };
         if (targetLower.Contains("brave")) return new[] { "brave" };
         if (targetLower.Contains("opera")) return new[] { "opera", "opera_gx" };
@@ -615,56 +878,28 @@ public sealed class AudioMeterService : IDisposable
         }
     }
 
-    private void EnsureEndpointMeter()
-    {
-        IMMDeviceEnumerator? enumerator = null;
-        IMMDevice? device = null;
-        try
-        {
-            enumerator = Activator.CreateInstance(Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator)!) as IMMDeviceEnumerator;
-            if (enumerator is null || enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 1 /* eMultimedia */, out device) != 0 || device is null)
-            {
-                return;
-            }
-            Guid meterIid = IID_IAudioMeterInformation;
-            if (device.Activate(ref meterIid, (int)CLSCTX_ALL, IntPtr.Zero, out object? obj) == 0
-                && obj is IAudioMeterInformation meter)
-            {
-                lock (_gate)
-                {
-                    _endpointDevice = device;
-                    _endpointMeter = meter;
-                }
-                return;
-            }
-        }
-        catch
-        {
-            // ignore
-        }
-        finally
-        {
-            if (device is not null && _endpointDevice == null) Marshal.ReleaseComObject(device);
-            if (enumerator is not null) Marshal.ReleaseComObject(enumerator);
-        }
-    }
-
     private void CaptureMeterFrame()
     {
         IAudioMeterInformation? meter = null;
+        int tier;
         lock (_gate)
         {
-            meter = _activeTier == 2 ? _sessionMeter : _endpointMeter;
+            tier = _activeTier;
+            meter = tier == 2 ? _sessionMeter : null;
+        }
+
+        if (tier != 2 || meter is null)
+        {
+            PushFrame(default);
+            _wake.Wait(50);
+            return;
         }
 
         float peak = 0f;
-        if (meter is not null)
-        {
-            try { if (meter.GetPeakValue(out peak) != 0) peak = 0f; } catch { peak = 0f; }
-        }
+        try { if (meter.GetPeakValue(out peak) != 0) peak = 0f; } catch { peak = 0f; }
 
         float level = Math.Clamp(peak, 0f, 1f);
-        // Tier 2/3 has no spectrum; drive all bands from the overall level for visual continuity.
+        // Tier 2 has no spectrum; drive all bands from the isolated session peak.
         PushFrame(new AudioFrame(level, level, level, level, level, false));
 
         _wake.Wait(15);
@@ -679,13 +914,10 @@ public sealed class AudioMeterService : IDisposable
         client = null;
         capture = null;
 
+        long now = DateTime.UtcNow.Ticks;
         lock (_gate)
         {
-            if (_loopbackPid != pid)
-            {
-                _loopbackFailed = 0;
-            }
-            if (_loopbackFailed != 0)
+            if (_loopbackFailedPid == pid && now < _loopbackFailedUntilUtcTicks)
             {
                 return false;
             }
@@ -707,7 +939,7 @@ public sealed class AudioMeterService : IDisposable
             if (hr != 0)
             {
                 completion.FreeActivationParams();
-                MarkLoopbackFailed();
+                MarkLoopbackFailed(pid);
                 return false;
             }
 
@@ -715,14 +947,14 @@ public sealed class AudioMeterService : IDisposable
             IAudioClientLoopback? activated = null;
             if (!completion.Done.Wait(4000) || (activated = completion.Result) is null)
             {
-                MarkLoopbackFailed();
+                MarkLoopbackFailed(pid);
                 return false;
             }
 
             if (!TryInitializeLoopbackClient(activated, out IAudioCaptureClient? cap))
             {
                 try { Marshal.ReleaseComObject(activated); } catch { }
-                MarkLoopbackFailed();
+                MarkLoopbackFailed(pid);
                 return false;
             }
 
@@ -732,7 +964,7 @@ public sealed class AudioMeterService : IDisposable
         }
         catch
         {
-            MarkLoopbackFailed();
+            MarkLoopbackFailed(pid);
             return false;
         }
     }
@@ -803,7 +1035,8 @@ public sealed class AudioMeterService : IDisposable
             lock (_gate)
             {
                 TeardownLoopback();
-                _loopbackFailed = 0;
+                _loopbackFailedPid = 0;
+                _loopbackFailedUntilUtcTicks = 0;
             }
             _wake.Wait(20);
             return;
@@ -827,7 +1060,8 @@ public sealed class AudioMeterService : IDisposable
                 lock (_gate)
                 {
                     TeardownLoopback();
-                    _loopbackFailed = 0;
+                    _loopbackFailedPid = 0;
+                    _loopbackFailedUntilUtcTicks = 0;
                 }
                 _wake.Wait(20);
                 return;
@@ -863,6 +1097,14 @@ public sealed class AudioMeterService : IDisposable
 
         if (gotData)
         {
+            if (_smoothLevel > 0.002f)
+            {
+                lock (_gate)
+                {
+                    _loopbackLastNonSilentUtcTicks = DateTime.UtcNow.Ticks;
+                }
+            }
+
             // Compute BeatPunch from bass flux relative to the rolling average.
             float beat = ComputeBeatPunch();
             PushFrame(new AudioFrame(_smoothLevel, _smoothBass, _smoothMid, _smoothHigh, beat, true));
@@ -1057,11 +1299,12 @@ public sealed class AudioMeterService : IDisposable
         }
     }
 
-    private void MarkLoopbackFailed()
+    private void MarkLoopbackFailed(int pid)
     {
         lock (_gate)
         {
-            _loopbackFailed = 1;
+            _loopbackFailedPid = pid;
+            _loopbackFailedUntilUtcTicks = DateTime.UtcNow.Ticks + LoopbackFailureCooldown.Ticks;
         }
     }
 
@@ -1090,15 +1333,6 @@ public sealed class AudioMeterService : IDisposable
         {
             if (_sessionMeter is not null) { try { Marshal.ReleaseComObject(_sessionMeter); } catch { } _sessionMeter = null; }
             if (_sessionControl is not null) { try { Marshal.ReleaseComObject(_sessionControl); } catch { } _sessionControl = null; }
-        }
-    }
-
-    private void ReleaseEndpointMeter()
-    {
-        lock (_gate)
-        {
-            if (_endpointMeter is not null) { try { Marshal.ReleaseComObject(_endpointMeter); } catch { } _endpointMeter = null; }
-            if (_endpointDevice is not null) { try { Marshal.ReleaseComObject(_endpointDevice); } catch { } _endpointDevice = null; }
         }
     }
 
@@ -1162,6 +1396,37 @@ public sealed class AudioMeterService : IDisposable
     private const string VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK =
         "VAD\\Process_Loopback";
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32FirstW(nint hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32NextW(nint hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(nint hObject);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public nuint th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
     // ---- COM interfaces ----
 
     [ComImport]
@@ -1217,11 +1482,20 @@ public sealed class AudioMeterService : IDisposable
     }
 
     [ComImport]
+    [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceCollection
+    {
+        [PreserveSig] int GetCount(out uint pcDevices);
+        [PreserveSig] int Item(uint nDevice, out IMMDevice? ppDevice);
+    }
+
+    [ComImport]
     [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator
     {
-        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection? devices);
         [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice? endpoint);
     }
 

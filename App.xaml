@@ -78,10 +78,10 @@
                     <ControlTemplate TargetType="Button">
                         <Grid x:Name="Root" Background="Transparent" Width="46" Height="46">
                             <Ellipse x:Name="Disc" Width="46" Height="46" Fill="#26FFFFFF" Stroke="#1AFFFFFF" StrokeThickness="1" />
-                            <Path x:Name="PlayGlyph" Width="13" Height="15" Stretch="Uniform" Fill="#FFFFFF"
+                            <Path x:Name="PlayGlyph" Width="15" Height="17" Stretch="Uniform" Fill="#FFFFFF"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="2,0,0,0"
                                   Data="M 0,0 L 13,7.5 L 0,15 Z" />
-                            <Path x:Name="PauseGlyph" Width="13" Height="15" Stretch="Uniform" Fill="#FFFFFF"
+                            <Path x:Name="PauseGlyph" Width="15" Height="17" Stretch="Uniform" Fill="#FFFFFF"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
                                   Data="M 0,0 L 4,0 L 4,15 L 0,15 Z M 9,0 L 13,0 L 13,15 L 9,15 Z" />
                         </Grid>
@@ -110,8 +110,8 @@
         <!--  ToggleButton IsChecked == lyrics visible.                    -->
         <!-- ============================================================ -->
         <Style x:Key="LyricsToggleButtonStyle" TargetType="ToggleButton">
-            <Setter Property="Width" Value="24" />
-            <Setter Property="Height" Value="24" />
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="0" />
@@ -122,7 +122,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
-                        <Grid x:Name="Root" Background="Transparent" Width="24" Height="24">
+                        <Grid x:Name="Root" Background="Transparent" Width="28" Height="28">
                             <Ellipse x:Name="Disc" Fill="Transparent" />
                             <ContentPresenter x:Name="Glyph"
                                               HorizontalAlignment="Center"

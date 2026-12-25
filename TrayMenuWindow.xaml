@@ -11,6 +11,8 @@
         ResizeMode="NoResize"
         SizeToContent="WidthAndHeight"
         WindowStartupLocation="Manual"
+        ShowActivated="False"
+        Focusable="False"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display"
@@ -424,7 +426,7 @@
                                 Padding="5,1.5"
                                 VerticalAlignment="Center">
                             <TextBlock x:Name="UpdateBadgeText"
-                                       Text="v1.2.1"
+                                       Text="v1.2.2"
                                        FontFamily="{StaticResource UiTextFont}"
                                        FontSize="10.5"
                                        Foreground="#9A9AA6" />

@@ -138,20 +138,15 @@ namespace SpotifyDynamicIsland
                     Show();
                 }
 
+                // Keep WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW so opening the menu never steals
+                // foreground focus from Windows 11's hidden-icons tray overflow flyout.
+                WindowInterop.ApplyNoActivateToolWindow(this);
+
                 UpdateLayout();
 
                 PositionWithinWorkArea(cursorPx, screen);
 
-                nint hwnd = new WindowInteropHelper(this).Handle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    SetForegroundWindow(hwnd);
-                    // KB135788: force a message-queue cycle so the shell releases tray focus cleanly.
-                    PostMessage(hwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero);
-                }
-
-                Activate();
-                Focus();
+                InstallOutsideClickHook();
             }
             finally
             {
@@ -490,6 +485,7 @@ namespace SpotifyDynamicIsland
 
         private void OnWindowClosed(object? sender, EventArgs e)
         {
+            UninstallOutsideClickHook();
             _updateService.StateChanged -= OnUpdateServiceStateChanged;
             Closed -= OnWindowClosed;
         }
@@ -511,6 +507,7 @@ namespace SpotifyDynamicIsland
             }
 
             _isClosing = true;
+            UninstallOutsideClickHook();
             try
             {
                 Close();
@@ -521,14 +518,127 @@ namespace SpotifyDynamicIsland
             }
         }
 
-        private const uint WM_NULL = 0x0000;
+        // ------------------------------------------------------------------
+        //  Outside-click dismissal hook (non-activating popup)
+        // ------------------------------------------------------------------
 
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool SetForegroundWindow(nint hWnd);
+        private const int WH_MOUSE_LL = 14;
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_RBUTTONDOWN = 0x0204;
+        private const int WM_MBUTTONDOWN = 0x0207;
+
+        private nint _mouseHookHandle;
+        private LowLevelMouseProc? _mouseHookProc;
+
+        private void InstallOutsideClickHook()
+        {
+            if (_mouseHookHandle != IntPtr.Zero || _isClosing)
+            {
+                return;
+            }
+
+            _mouseHookProc = MouseHookCallback;
+            _mouseHookHandle = SetWindowsHookEx(WH_MOUSE_LL, _mouseHookProc, IntPtr.Zero, 0);
+        }
+
+        private void UninstallOutsideClickHook()
+        {
+            nint hook = _mouseHookHandle;
+            _mouseHookHandle = IntPtr.Zero;
+            _mouseHookProc = null;
+
+            if (hook != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(hook);
+            }
+        }
+
+        private nint MouseHookCallback(int nCode, nint wParam, nint lParam)
+        {
+            if (nCode >= 0 && !_isClosing)
+            {
+                int msg = (int)wParam;
+                if (msg is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN)
+                {
+                    MSLLHOOKSTRUCT info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                    if (!IsPointInsideCard(info.pt.X, info.pt.Y))
+                    {
+                        _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(CloseSafe));
+                    }
+                }
+            }
+
+            return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
+        }
+
+        private bool IsPointInsideCard(int screenX, int screenY)
+        {
+            try
+            {
+                nint hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out RECT rect))
+                {
+                    return false;
+                }
+
+                DpiScale dpi = VisualTreeHelper.GetDpi(this);
+                double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+                int cardLeft = rect.Left + (int)Math.Round(ShadowMarginLeft * scaleX);
+                int cardTop = rect.Top + (int)Math.Round(ShadowMarginTop * scaleY);
+                int cardRight = rect.Right - (int)Math.Round(ShadowMarginRight * scaleX);
+                int cardBottom = rect.Bottom - (int)Math.Round(ShadowMarginBottom * scaleY);
+
+                return screenX >= cardLeft && screenX <= cardRight &&
+                       screenY >= cardTop && screenY <= cardBottom;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private delegate nint LowLevelMouseProc(int nCode, nint wParam, nint lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public nuint dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern nint SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, nint hMod, uint dwThreadId);
 
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool PostMessage(nint hWnd, uint msg, nint wParam, nint lParam);
+        private static extern bool UnhookWindowsHookEx(nint hhk);
+
+        [DllImport("user32.dll")]
+        private static extern nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
     }
 }

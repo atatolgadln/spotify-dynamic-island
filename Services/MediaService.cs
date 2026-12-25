@@ -1153,6 +1153,7 @@ public sealed class MediaService : IDisposable
 
     private static Color ExtractAccentColor(BitmapImage image)
     {
+        // Only used if decoding fails entirely; valid monochrome/grayscale covers get a neutral silver-white accent.
         var fallback = Color.FromRgb(29, 185, 84);
         try
         {
@@ -1167,10 +1168,22 @@ public sealed class MediaService : IDisposable
             source.CopyPixels(pixels, stride, 0);
 
             const int HueBins = 24;
-            var binScores = new double[HueBins];
-            var binRSum = new double[HueBins];
-            var binGSum = new double[HueBins];
-            var binBSum = new double[HueBins];
+            var vividScores = new double[HueBins];
+            var vividRSum = new double[HueBins];
+            var vividGSum = new double[HueBins];
+            var vividBSum = new double[HueBins];
+
+            var mutedScores = new double[HueBins];
+            var mutedRSum = new double[HueBins];
+            var mutedGSum = new double[HueBins];
+            var mutedBSum = new double[HueBins];
+
+            int opaqueCount = 0;
+            int vividCount = 0;
+            int mutedCount = 0;
+            double avgR = 0.0;
+            double avgG = 0.0;
+            double avgB = 0.0;
 
             for (int i = 0; i + 3 < pixels.Length; i += 16) // stride of 4 pixels
             {
@@ -1180,56 +1193,130 @@ public sealed class MediaService : IDisposable
                 double g = pixels[i + 1] / 255.0;
                 double b = pixels[i] / 255.0;
 
+                opaqueCount++;
+                avgR += r;
+                avgG += g;
+                avgB += b;
+
                 RgbToHsv(r, g, b, out double h, out double s, out double v);
 
-                // Skip near-black, near-white, and low-saturation pixels
-                if (v < 0.18 || s < 0.20 || (v > 0.92 && s < 0.25))
+                // Skip very dark pixels that carry mostly compression noise.
+                if (v < 0.14)
                 {
                     continue;
                 }
 
-                // Favor saturated colors with mid-high brightness
-                double valueScore = v < 0.55 ? (v / 0.55) : (1.0 - (v - 0.55) * 0.25);
-                double weight = (s * s) * (0.25 + 0.75 * valueScore);
-
                 int bin = (int)(h / 15.0) % HueBins;
-                binScores[bin] += weight;
-                binRSum[bin] += r * weight;
-                binGSum[bin] += g * weight;
-                binBSum[bin] += b * weight;
-            }
+                double valueScore = v < 0.55 ? (v / 0.55) : (1.0 - (v - 0.55) * 0.25);
 
-            int bestBin = -1;
-            double bestScore = 0.0;
-            for (int i = 0; i < HueBins; i++)
-            {
-                if (binScores[i] > bestScore)
+                // Primary pass: clearly chromatic pixels.
+                if (s >= 0.20 && !(v > 0.92 && s < 0.25))
                 {
-                    bestScore = binScores[i];
-                    bestBin = i;
+                    double weight = (s * s) * (0.25 + 0.75 * valueScore);
+                    vividScores[bin] += weight;
+                    vividRSum[bin] += r * weight;
+                    vividGSum[bin] += g * weight;
+                    vividBSum[bin] += b * weight;
+                    vividCount++;
+                }
+                // Secondary pass: low-saturation / pastel / muted tones (beige, slate, sepia, etc.).
+                else if (s >= 0.09 && !(v > 0.96 && s < 0.12))
+                {
+                    double weight = s * (0.30 + 0.70 * valueScore);
+                    mutedScores[bin] += weight;
+                    mutedRSum[bin] += r * weight;
+                    mutedGSum[bin] += g * weight;
+                    mutedBSum[bin] += b * weight;
+                    mutedCount++;
                 }
             }
 
-            if (bestBin < 0 || bestScore <= 0.0)
+            if (opaqueCount == 0)
             {
                 return fallback;
             }
 
-            double domR = binRSum[bestBin] / bestScore;
-            double domG = binGSum[bestBin] / bestScore;
-            double domB = binBSum[bestBin] / bestScore;
+            // Require at least ~1.5% of sampled pixels to be genuinely chromatic so stray JPEG
+            // compression artifacts on black-and-white covers never hijack the accent color.
+            int minVividPixels = Math.Max(6, (int)(opaqueCount * 0.015));
+            if (vividCount >= minVividPixels &&
+                TryPickDominantBinColor(vividScores, vividRSum, vividGSum, vividBSum, out double domR, out double domG, out double domB))
+            {
+                RgbToHsv(domR, domG, domB, out double domH, out double domS, out double domV);
+                domS = Math.Clamp(domS, 0.45, 1.0);
+                domV = Math.Clamp(domV, 0.65, 1.0);
+                return HsvToColor(domH, domS, domV);
+            }
 
-            RgbToHsv(domR, domG, domB, out double domH, out double domS, out double domV);
-            domS = Math.Clamp(domS, 0.45, 1.0);
-            domV = Math.Clamp(domV, 0.65, 1.0);
+            // Muted / pastel cover (e.g. warm cream, dusty blue, sepia): keep its subtle hue
+            // instead of falling back to Spotify green.
+            int minMutedPixels = Math.Max(12, (int)(opaqueCount * 0.04));
+            if (mutedCount >= minMutedPixels &&
+                TryPickDominantBinColor(mutedScores, mutedRSum, mutedGSum, mutedBSum, out double mutR, out double mutG, out double mutB))
+            {
+                RgbToHsv(mutR, mutG, mutB, out double mutH, out double mutS, out double mutV);
+                mutS = Math.Clamp(mutS * 1.35, 0.18, 0.45);
+                mutV = Math.Clamp(mutV, 0.68, 0.90);
+                return HsvToColor(mutH, mutS, mutV);
+            }
 
-            return HsvToColor(domH, domS, domV);
+            // Monochrome / black-and-white / grayscale cover: derive a luminous silver-white
+            // accent that fits the cover and keeps the 3-layer aurora wave clearly layered.
+            avgR /= opaqueCount;
+            avgG /= opaqueCount;
+            avgB /= opaqueCount;
+            RgbToHsv(avgR, avgG, avgB, out double avgH, out double avgS, out double avgV);
+
+            double neutralSat = avgS >= 0.04 ? Math.Min(avgS * 1.2, 0.14) : 0.0;
+            double neutralVal = Math.Clamp(0.68 + (avgV * 0.14), 0.70, 0.82);
+            return HsvToColor(avgH, neutralSat, neutralVal);
         }
         catch
         {
             // Fall back to Spotify green on any decoding issue.
             return fallback;
         }
+    }
+
+    private static bool TryPickDominantBinColor(
+        double[] scores,
+        double[] rSum,
+        double[] gSum,
+        double[] bSum,
+        out double r,
+        out double g,
+        out double b)
+    {
+        int bins = scores.Length;
+        int bestBin = -1;
+        double bestSmoothed = 0.0;
+
+        // 3-bin smoothed peak search so hues straddling a 15-degree bin boundary stay unified.
+        for (int i = 0; i < bins; i++)
+        {
+            int prev = (i - 1 + bins) % bins;
+            int next = (i + 1) % bins;
+            double smoothed = scores[i] + (0.35 * (scores[prev] + scores[next]));
+            if (smoothed > bestSmoothed && scores[i] > 0.0)
+            {
+                bestSmoothed = smoothed;
+                bestBin = i;
+            }
+        }
+
+        if (bestBin < 0 || scores[bestBin] <= 0.0)
+        {
+            r = g = b = 0.0;
+            return false;
+        }
+
+        int p = (bestBin - 1 + bins) % bins;
+        int n = (bestBin + 1) % bins;
+        double totalWeight = scores[bestBin] + (0.35 * (scores[p] + scores[n]));
+        r = (rSum[bestBin] + (0.35 * (rSum[p] + rSum[n]))) / totalWeight;
+        g = (gSum[bestBin] + (0.35 * (gSum[p] + gSum[n]))) / totalWeight;
+        b = (bSum[bestBin] + (0.35 * (bSum[p] + bSum[n]))) / totalWeight;
+        return true;
     }
 
     private static void RgbToHsv(double r, double g, double b, out double h, out double s, out double v)

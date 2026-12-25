@@ -9,9 +9,6 @@
         <!-- ============================================================ -->
         <FontFamily x:Key="UiFontFamily">Segoe UI Variable Text, Segoe UI</FontFamily>
         <SolidColorBrush x:Key="SpotifyGreenBrush" Color="#1DB954" />
-        <SolidColorBrush x:Key="PillTrackBrush" Color="#33FFFFFF" />
-        <SolidColorBrush x:Key="CurrentLyricBrush" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="CurrentLyricMutedBrush" Color="#80808E" />
 
         <!-- ============================================================ -->
         <!--  Transport / glyph button                                     -->
@@ -106,49 +103,6 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-        </Style>
-
-        <!-- Material 3 / One UI Wavy Seek Bar: animated squiggly wave + straight remaining track + vertical pill thumb -->
-        <ControlTemplate x:Key="SeekBarTemplate" TargetType="Slider">
-            <Grid x:Name="SeekHost" Background="Transparent" Height="20" Cursor="Hand">
-                <Canvas x:Name="SeekCanvas" Height="20" ClipToBounds="False">
-                    <Border x:Name="SeekRemaining" Canvas.Left="0" Canvas.Top="8.5" Height="3" Width="0" CornerRadius="1.5"
-                            Background="#3AFFFFFF" />
-                    <Path x:Name="WavyProgressPath"
-                          Stroke="{StaticResource SpotifyGreenBrush}"
-                          StrokeThickness="3"
-                          StrokeStartLineCap="Round"
-                          StrokeEndLineCap="Round"
-                          StrokeLineJoin="Round"
-                          SnapsToDevicePixels="False" />
-                    <Border x:Name="SeekThumb" Canvas.Top="3" Width="5" Height="14" CornerRadius="2.5"
-                            Background="#FFFFFF" Opacity="0.96">
-                        <Border.Effect>
-                            <DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.55" />
-                        </Border.Effect>
-                    </Border>
-                </Canvas>
-            </Grid>
-            <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="SeekThumb" Property="Opacity" Value="1" />
-                </Trigger>
-                <Trigger Property="Tag" Value="True">
-                    <Setter TargetName="SeekThumb" Property="Opacity" Value="1" />
-                </Trigger>
-            </ControlTemplate.Triggers>
-        </ControlTemplate>
-
-        <Style x:Key="SeekBarStyle" TargetType="Slider">
-            <Setter Property="Minimum" Value="0" />
-            <Setter Property="Maximum" Value="1" />
-            <Setter Property="SmallChange" Value="0.005" />
-            <Setter Property="LargeChange" Value="0.05" />
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="IsTabStop" Value="False" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Height" Value="16" />
-            <Setter Property="Template" Value="{StaticResource SeekBarTemplate}" />
         </Style>
 
         <!-- ============================================================ -->

@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using SpotifyDynamicIsland.Models;
-using SpotifyDynamicIsland.Services;
 
 namespace SpotifyDynamicIsland.Controls;
 
@@ -26,7 +25,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     private const double WaveSampleStep = 1.0;
     private const int HistorySize = 32;
 
-    private static readonly Brush DefaultAccentBrush = CreateFrozenBrush(255, 0x1D, 0xB9, 0x54);
+    private static readonly Brush DefaultAccentBrush = AuroraWaveEngine.CreateFrozenBrush(255, 0x1D, 0xB9, 0x54);
     private static readonly Color DefaultAccentColor = Color.FromRgb(0x1D, 0xB9, 0x54);
 
     public static readonly DependencyProperty IsPlayingProperty = DependencyProperty.Register(
@@ -62,36 +61,18 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         typeof(int),
         typeof(MiniWaveEqualizer),
         new FrameworkPropertyMetadata(
-            DefaultFps,
+            AuroraWaveEngine.DefaultFps,
             FrameworkPropertyMetadataOptions.None,
             OnTargetFpsChanged,
             CoerceTargetFps));
 
-    private const int DefaultFps = 60;
-    private const int MinFps = 12;
-    private const int MaxFps = 240;
-
     private readonly DispatcherTimer _timer;
-    private readonly AudioMeterService _audioMeter = AudioMeterService.Shared;
-    private readonly double[] _history = new double[HistorySize];
-    private int _historyHead;
-    private double _envMin = 0.0;
-    private double _envMax = 0.25;
-    private double _avgLevel = 0.0;
-    private double _phase;
-    private double _energy; // 0..1 smoothed aurora energy (drives wave height)
-    private double _swell;  // 0..1 smoothed slow swell modulation
-
-    // Frame-rate independence: elapsed seconds since the previous tick, and its ratio to
-    // the 60 FPS reference step all the tuned smoothing constants were authored against.
-    private long _lastTickTicks;
-    private double _dt = 1.0 / 60.0;
-    private double _dtScale = 1.0;
-
-    // Per-layer frequency drivers (Bass/Beat -> back, Mid/Level -> middle, High/Beat -> front)
-    private double _driveBack;   // layer 1 (deep): bass + beat
-    private double _driveMid;    // layer 2 (warm): mid + level
-    private double _driveFront;  // layer 3 (highlight): high + beat
+    private readonly AuroraWaveEngine _waveEngine = new(
+        historySize: HistorySize,
+        waveSampleStep: WaveSampleStep,
+        archExponent: 0.90,
+        historyBase: 0.62,
+        historyWeight: 0.38);
 
 
     // Aurora palette / brushes derived from AccentBrush
@@ -111,7 +92,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
 
         _timer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = FpsToInterval(DefaultFps)
+            Interval = AuroraWaveEngine.FpsToInterval(AuroraWaveEngine.DefaultFps)
         };
         _timer.Tick += OnTimerTick;
 
@@ -137,29 +118,13 @@ public sealed class MiniWaveEqualizer : FrameworkElement
 
     private static object CoerceTargetFps(DependencyObject d, object baseValue)
     {
-        int fps = (int)baseValue;
-        if (fps <= 0)
-        {
-            fps = DefaultFps;
-        }
-        return Math.Clamp(fps, MinFps, MaxFps);
+        return AuroraWaveEngine.CoerceFps((int)baseValue);
     }
 
     private static void OnTargetFpsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         var eq = (MiniWaveEqualizer)d;
-        eq._timer.Interval = FpsToInterval((int)e.NewValue);
-    }
-
-    private static TimeSpan FpsToInterval(int fps)
-    {
-        if (fps <= 0)
-        {
-            fps = DefaultFps;
-        }
-        // Round to the nearest millisecond; minimum 1 ms.
-        int ms = Math.Clamp((int)Math.Round(1000.0 / fps), 1, 1000);
-        return TimeSpan.FromMilliseconds(ms);
+        eq._timer.Interval = AuroraWaveEngine.FpsToInterval((int)e.NewValue);
     }
 
     public Brush AccentBrush
@@ -195,7 +160,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         double endX = Math.Max(startX + 1.0, width - padX);
         double playedLen = endX - startX;
 
-        double waveAmp = Math.Clamp(_energy, 0.0, 1.0) * MaxWaveHeight;
+        double waveAmp = Math.Clamp(_waveEngine.Energy, 0.0, 1.0) * MaxWaveHeight;
 
         if (waveAmp > 0.35)
         {
@@ -217,271 +182,39 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         double baseAmp = Math.Clamp(waveAmp, 0.0, MaxWaveHeight);
 
         // Layer 1 (back, deep): driven by Bass + BeatPunch.
-        double ampBack = baseAmp * Math.Clamp(0.68 + (0.68 * _driveBack), 0.0, 1.35);
-        StreamGeometry back = BuildAuroraGeometry(
+        double ampBack = baseAmp * Math.Clamp(0.68 + (0.68 * _waveEngine.DriveBack), 0.0, 1.35);
+        StreamGeometry back = _waveEngine.BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampBack,
             phaseOffset: 0.0, phaseSpeed: 0.65, cyclesA: 1.10, cyclesB: 1.80, swellBias: 0.20);
         dc.DrawGeometry(_waveLayer1Brush, null, back);
 
         // Layer 2 (mid, warm): driven by Mid + Level.
-        double ampMid = baseAmp * Math.Clamp(0.58 + (0.62 * _driveMid), 0.0, 1.20);
-        StreamGeometry mid = BuildAuroraGeometry(
+        double ampMid = baseAmp * Math.Clamp(0.58 + (0.62 * _waveEngine.DriveMid), 0.0, 1.20);
+        StreamGeometry mid = _waveEngine.BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampMid,
             phaseOffset: 1.75, phaseSpeed: 0.95, cyclesA: 1.50, cyclesB: 2.25, swellBias: 0.35);
         dc.DrawGeometry(_waveLayer2Brush, null, mid);
 
         // Layer 3 (front, highlight): driven by High + BeatPunch.
-        double ampFront = baseAmp * Math.Clamp(0.46 + (0.58 * _driveFront), 0.0, 1.05);
-        StreamGeometry front = BuildAuroraGeometry(
+        double ampFront = baseAmp * Math.Clamp(0.46 + (0.58 * _waveEngine.DriveFront), 0.0, 1.05);
+        StreamGeometry front = _waveEngine.BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampFront,
             phaseOffset: 3.35, phaseSpeed: 1.30, cyclesA: 1.80, cyclesB: 2.60, swellBias: 0.50);
         dc.DrawGeometry(_waveLayer3Brush, null, front);
-    }
-
-    private StreamGeometry BuildAuroraGeometry(
-        double x0,
-        double x1,
-        double len,
-        double baselineTopY,
-        double amp,
-        double phaseOffset,
-        double phaseSpeed,
-        double cyclesA,
-        double cyclesB,
-        double swellBias)
-    {
-        double baseY = baselineTopY + 0.5;
-        var geometry = new StreamGeometry();
-        using (StreamGeometryContext ctx = geometry.Open())
-        {
-            ctx.BeginFigure(new Point(x0, baseY), isFilled: true, isClosed: true);
-
-            double yStart = SampleAuroraCrest(0.0, baselineTopY, amp, phaseOffset, phaseSpeed, cyclesA, cyclesB, swellBias);
-            ctx.LineTo(new Point(x0, yStart), isStroked: false, isSmoothJoin: false);
-
-            for (double x = x0 + WaveSampleStep; x < x1; x += WaveSampleStep)
-            {
-                double t = (x - x0) / len;
-                double y = SampleAuroraCrest(t, baselineTopY, amp, phaseOffset, phaseSpeed, cyclesA, cyclesB, swellBias);
-                ctx.LineTo(new Point(x, y), isStroked: false, isSmoothJoin: true);
-            }
-
-            double yEnd = SampleAuroraCrest(1.0, baselineTopY, amp, phaseOffset, phaseSpeed, cyclesA, cyclesB, swellBias);
-            ctx.LineTo(new Point(x1, yEnd), isStroked: false, isSmoothJoin: true);
-            ctx.LineTo(new Point(x1, baseY), isStroked: false, isSmoothJoin: false);
-        }
-
-        geometry.Freeze();
-        return geometry;
-    }
-
-    /// <summary>
-    /// Computes the aurora crest Y at normalized position <paramref name="t"/> (0..1 across the played bar).
-    /// Broad low-frequency swells under a smooth arch envelope pinched to zero at both ends.
-    /// Tuned for ~24px width so 1-2 smooth aurora hills are clearly visible.
-    /// </summary>
-    private double SampleAuroraCrest(
-        double t,
-        double baselineTopY,
-        double amp,
-        double phaseOffset,
-        double phaseSpeed,
-        double cyclesA,
-        double cyclesB,
-        double swellBias)
-    {
-        double tc = Math.Clamp(t, 0.0, 1.0);
-
-        // Smooth arch/bell envelope: 0 at both endpoints, broad luminous belly in the interior.
-        double arch = Math.Pow(Math.Sin(Math.PI * tc), 0.90);
-        // Mild endpoint taper so the very tips stay smooth even on very short bars.
-        double edge = SmoothStep(0.0, 0.06, tc) * SmoothStep(0.0, 0.06, 1.0 - tc);
-        double envelope = arch * (0.55 + 0.45 * edge);
-
-        // Traveling low-frequency swell: only ~1-3 broad hills across the played width.
-        double waveAAngle = (tc * Math.PI * 2.0 * cyclesA) - (_phase * phaseSpeed) + phaseOffset;
-        double waveBAngle = (tc * Math.PI * 2.0 * cyclesB) - (_phase * phaseSpeed * 1.27) + (phaseOffset * 1.6);
-        double swell = 0.68 + 0.32 * ((0.64 * Math.Sin(waveAAngle)) + (0.36 * Math.Sin(waveBAngle)));
-
-        // Gentle spatial breathing so the wave never freezes into a static ripple.
-        double breathing = 0.92 + (0.08 * Math.Sin((_phase * 0.8) + (tc * Math.PI * 2.0) + (swellBias * 3.0)));
-
-        // Per-position audio history modulation so the aurora shape visibly carries the song's rhythm.
-        double historyMod = 0.62 + (0.38 * SampleHistory(tc));
-
-        double lift = amp * envelope * Math.Max(0.20, swell) * breathing * historyMod;
-        if (lift < 0.0)
-        {
-            lift = 0.0;
-        }
-
-        const double minY = 0.5;
-        return Math.Max(minY, baselineTopY - lift);
-    }
-
-    private static double SmoothStep(double edge0, double edge1, double x)
-    {
-        if (edge1 <= edge0)
-        {
-            return x <= edge0 ? 0.0 : 1.0;
-        }
-        double t = Math.Clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-        return t * t * (3.0 - 2.0 * t);
-    }
-
-    /// <summary>
-    /// Frame-rate independent equivalent of a per-frame lerp factor: <paramref name="stepAt60"/>
-    /// is the fraction closed per 16.67 ms tick. At <paramref name="scale"/> = 1 this returns
-    /// <paramref name="stepAt60"/> unchanged, so 60 FPS behaviour is bit-identical to before.
-    /// </summary>
-    private static double Ramp(double stepAt60, double scale)
-    {
-        if (scale <= 0.0)
-        {
-            return 0.0;
-        }
-
-        return 1.0 - Math.Pow(1.0 - Math.Clamp(stepAt60, 0.0, 0.999999), scale);
-    }
-
-    private double SampleHistory(double t)
-    {
-        // Reads the smoothed energy history from the thumb end backwards, spatially keyed by t.
-        double age = (1.0 - t) * (HistorySize - 1);
-        int idx0 = (int)age;
-        if (idx0 >= HistorySize - 1)
-        {
-            idx0 = HistorySize - 2;
-        }
-        double frac = age - idx0;
-        int ring0 = (_historyHead - idx0 + HistorySize * 2) % HistorySize;
-        int ring1 = (_historyHead - (idx0 + 1) + HistorySize * 2) % HistorySize;
-        return _history[ring0] + (_history[ring1] - _history[ring0]) * frac;
     }
 
     private void OnTimerTick(object? sender, EventArgs e)
     {
         if (!IsVisible)
         {
-            _energy = 0.0;
-            _lastTickTicks = 0;
+            _waveEngine.ResetEnergy();
             _timer.Stop();
             return;
         }
 
-        // Frame-rate independent time step: the timer may run at 30, 60 or 120 FPS.
-        long nowTicks = Environment.TickCount64;
-        double dt = _lastTickTicks == 0 ? 1.0 / 60.0 : Math.Clamp((nowTicks - _lastTickTicks) / 1000.0, 0.001, 0.1);
-        _lastTickTicks = nowTicks;
-        _dt = dt;
-        _dtScale = dt * 60.0;
-
-        if (IsPlaying)
+        if (!_waveEngine.Step(IsPlaying))
         {
-            AudioMeterService.AudioFrame frame = _audioMeter.GetAudioFrame();
-            bool processLoopback = frame.IsProcessLoopback;
-
-            double level, bass, mid, high, beat;
-            if (processLoopback)
-            {
-                level = frame.Level;
-                bass = frame.Bass;
-                mid = frame.Mid;
-                high = frame.High;
-                beat = frame.BeatPunch;
-            }
-            else
-            {
-                // Fallback tiers expose no spectrum; drive everything from the overall level.
-                level = bass = mid = high = frame.Level;
-                beat = frame.Level;
-            }
-
-            double normalized;
-            if (level < 0.0025)
-            {
-                // Real silence -> flat/calm.
-                normalized = 0.0;
-                _envMax = Math.Max(0.10, _envMax * Math.Pow(0.96, _dtScale));
-                _envMin *= Math.Pow(0.92, _dtScale);
-                _avgLevel *= Math.Pow(0.85, _dtScale);
-            }
-            else
-            {
-                // Adaptive loudness window (tracks both quiet and loud tracks without pinning).
-                double rise = Ramp(0.15, _dtScale);
-                double fall = Math.Max(0.05, _envMax + (level - _envMax) * Ramp(0.015, _dtScale));
-                _envMax = level > _envMax ? _envMax + (level - _envMax) * rise : fall;
-                _envMin = level < _envMin ? level : _envMin + (level - _envMin) * Ramp(0.03, _dtScale);
-                double span = Math.Max(0.03, _envMax - _envMin);
-                double raw = Math.Clamp((level - _envMin) / span, 0.0, 1.0);
-                // Soft log-like curve so quiet audio stays visible while loud audio keeps headroom.
-                normalized = Math.Pow(raw, 0.72);
-                _avgLevel += (level - _avgLevel) * Ramp(0.08, _dtScale);
-            }
-
-            // Dynamic headroom split:
-            // - Sustained body caps around ~0.58 even at loud volume so it never pins at the ceiling.
-            // - Real transients (level spikes above rolling average + bass beat onset) use the top ~0.42 headroom.
-            double levelFlux = _avgLevel > 0.001 ? Math.Clamp((level - _avgLevel) / Math.Max(0.03, _avgLevel * 0.65), 0.0, 1.0) : 0.0;
-            double transient = Math.Clamp(Math.Max(beat * 0.95, levelFlux * 0.85), 0.0, 1.0);
-
-            double targetEnergy;
-            if (level < 0.0025)
-            {
-                targetEnergy = 0.0;
-            }
-            else
-            {
-                double minVisible = 0.16 + (0.04 * (0.5 + (0.5 * Math.Sin(_phase * 0.45))));
-                double sustainedBody = minVisible + (normalized * 0.40); // max ~0.60
-                targetEnergy = Math.Clamp(sustainedBody + (transient * 0.42), 0.0, 1.0);
-            }
-
-            // Fast attack on beats, natural release so peaks visibly bounce back down.
-            double lerp = targetEnergy > _energy ? Ramp(0.55, _dtScale) : Ramp(0.22, _dtScale);
-            _energy += (targetEnergy - _energy) * lerp;
-
-            // Per-layer frequency drives with headroom (capped smoothly so layers stay distinct).
-            double driveBase = level < 0.0025 ? 0.0 : 0.14;
-            _driveBack += (Math.Clamp(driveBase + (0.42 * bass) + (0.55 * beat), 0.0, 1.0) - _driveBack) * lerp;
-            _driveMid += (Math.Clamp(driveBase + (0.45 * mid) + (0.35 * normalized), 0.0, 1.0) - _driveMid) * lerp;
-            _driveFront += (Math.Clamp(driveBase + (0.45 * high) + (0.50 * transient), 0.0, 1.0) - _driveFront) * lerp;
-
-            // Slow swell modulation (0..1) for organic phase speed.
-            _swell += (normalized - _swell) * Ramp(0.10, _dtScale);
-
-            _historyHead = (_historyHead + 1) % HistorySize;
-            _history[_historyHead] = Math.Clamp(_energy, 0.0, 1.0);
-
-            _phase += (0.052 + (_swell * 0.070)) * _dtScale;
-        }
-        else
-        {
-            // Smooth energy collapse to a flat pill when paused.
-            _energy += (0.0 - _energy) * Ramp(0.14, _dtScale);
-            _swell += (0.0 - _swell) * Ramp(0.14, _dtScale);
-            _driveBack += (0.0 - _driveBack) * Ramp(0.20, _dtScale);
-            _driveMid += (0.0 - _driveMid) * Ramp(0.20, _dtScale);
-            _driveFront += (0.0 - _driveFront) * Ramp(0.20, _dtScale);
-            _historyHead = (_historyHead + 1) % HistorySize;
-            _history[_historyHead] = Math.Clamp(_energy, 0.0, 1.0);
-            _phase += 0.022 * _dtScale;
-
-            if (_energy < 0.006)
-            {
-                _energy = 0.0;
-                _swell = 0.0;
-                Array.Clear(_history);
-                _timer.Stop();
-                InvalidateVisual();
-                return;
-            }
-        }
-
-        if (_phase > Math.PI * 400.0)
-        {
-            _phase %= Math.PI * 2.0;
+            _timer.Stop();
         }
 
         InvalidateVisual();
@@ -491,9 +224,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     {
         if (!IsVisible)
         {
-            _energy = 0.0;
-            _swell = 0.0;
-            _lastTickTicks = 0;
+            _waveEngine.ResetEnergy();
             _timer.Stop();
             return;
         }
@@ -503,9 +234,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        _energy = 0.0;
-        _swell = 0.0;
-        _lastTickTicks = 0;
+        _waveEngine.ResetEnergy();
         _timer.Stop();
     }
 
@@ -513,8 +242,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     {
         if (!IsVisible)
         {
-            _energy = 0.0;
-            _swell = 0.0;
+            _waveEngine.ResetEnergy(resetClock: false);
             _timer.Stop();
             return;
         }
@@ -523,21 +251,20 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         {
             if (!_timer.IsEnabled)
             {
-                _lastTickTicks = 0;
+                _waveEngine.ResetClock();
                 _timer.Start();
             }
         }
-        else if (_energy < 0.006)
+        else if (_waveEngine.IsSettled)
         {
-            _energy = 0.0;
-            _swell = 0.0;
+            _waveEngine.ResetEnergy(resetClock: false);
             _timer.Stop();
             InvalidateVisual();
         }
         else if (!_timer.IsEnabled)
         {
             // Keep animating the smooth collapse back to a flat baseline after pausing.
-            _lastTickTicks = 0;
+            _waveEngine.ResetClock();
             _timer.Start();
         }
     }
@@ -551,7 +278,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     {
         var eq = (MiniWaveEqualizer)d;
         Brush brush = (e.NewValue as Brush) ?? DefaultAccentBrush;
-        AuroraPalette palette = AuroraPalette.FromSingleAccent(ResolveColor(brush));
+        AuroraPalette palette = AuroraPalette.FromSingleAccent(AuroraWaveEngine.ResolveColor(brush, DefaultAccentColor));
         (eq._waveLayer1Brush, eq._waveLayer2Brush, eq._waveLayer3Brush, eq._playedBaseBrush) =
             palette.CreateWaveBrushes();
         eq.InvalidateVisual();
@@ -564,25 +291,5 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         (eq._waveLayer1Brush, eq._waveLayer2Brush, eq._waveLayer3Brush, eq._playedBaseBrush) =
             palette.CreateWaveBrushes();
         eq.InvalidateVisual();
-    }
-
-    private static Color ResolveColor(Brush brush)
-    {
-        if (brush is SolidColorBrush scb)
-        {
-            return scb.Color;
-        }
-        if (brush is GradientBrush gb && gb.GradientStops.Count > 0)
-        {
-            return gb.GradientStops[gb.GradientStops.Count / 2].Color;
-        }
-        return DefaultAccentColor;
-    }
-
-    private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
-    {
-        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
-        brush.Freeze();
-        return brush;
     }
 }

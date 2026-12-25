@@ -27,7 +27,7 @@ public sealed class LyricsService
 {
     private const string BaseUrl = "https://lrclib.net/api/";
     private const string NetEaseBaseUrl = "https://music.163.com/";
-    private const string UserAgent = "SpotifyDynamicIsland/1.1";
+    private const string UserAgent = "SpotifyDynamicIsland/1.2.0";
 
     /// <summary>
     /// Browser-like UA for the NetEase fallback. NetEase's nginx edge answers requests from outside China
@@ -54,11 +54,17 @@ public sealed class LyricsService
     /// <summary>Fallback client for NetEase Cloud Music synced LRC lookup.</summary>
     private static readonly HttpClient NetEaseHttp = CreateNetEaseHttpClient();
 
-    /// <summary>Positive results only; drives the &lt;1ms repeat-song path (memory hit or disk hit).</summary>
+    /// <summary>Upper bound on cached in-memory results so long sessions cannot grow without limit.</summary>
+    private const int MaxMemoryEntries = 200;
+
+    /// <summary>Drives the &lt;1ms repeat-song path (memory hit or disk hit); bounded to <see cref="MaxMemoryEntries"/>.</summary>
     private readonly ConcurrentDictionary<string, LyricsResult> _memory = new(StringComparer.Ordinal);
 
-    /// <summary>Tracks keys with an in-flight network fetch so duplicates don't stack up on a slow connection.</summary>
-    private readonly ConcurrentDictionary<string, byte> _inFlight = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Tracks in-flight network fetches so concurrent callers for the same track await the existing
+    /// fetch instead of stacking up duplicate requests (or returning an empty result).
+    /// </summary>
+    private readonly ConcurrentDictionary<string, Task<LyricsResult>> _inFlight = new(StringComparer.Ordinal);
     private readonly string _cacheDir;
     private readonly bool _writeDiskCache;
 
@@ -107,7 +113,7 @@ public sealed class LyricsService
         // Same hardened handler as the LRCLIB client: fixed host, no auto-redirects, pooled connections.
         var client = CreateHttpClient(NetEaseBaseUrl, referer: NetEaseBaseUrl);
 
-        // A regular browser UA (instead of "SpotifyDynamicIsland/1.1") is required: from outside China the
+        // A regular browser UA (instead of "SpotifyDynamicIsland/1.1.8") is required: from outside China the
         // NetEase edge answers bot-like agents with an encrypted hex blob instead of JSON.
         client.DefaultRequestHeaders.Remove("User-Agent");
         client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", NetEaseUserAgent);
@@ -153,28 +159,89 @@ public sealed class LyricsService
             return winner.HasSyncedLyrics ? AsCacheHit(winner) : winner;
         }
 
-        // Avoid duplicated concurrent requests for the same track.
-        if (!_inFlight.TryAdd(trackKey, 0))
+        // Join an existing network fetch for the same track instead of starting a duplicate one.
+        if (_inFlight.TryGetValue(trackKey, out var existingRequest))
+        {
+            return AsCacheHit(await existingRequest.WaitAsync(ct).ConfigureAwait(false));
+        }
+
+        if (_inFlight.Count >= MaxMemoryEntries)
+        {
+            // Too many tracks are already fetching at once; don't pile on more network work.
+            return EmptyResult;
+        }
+
+        // The shared fetch runs detached from any single caller's cancellation token so that one
+        // caller navigating away cannot cancel the fetch that other callers are awaiting.
+        // Cancellation of each individual caller is honored by WaitAsync(ct) below.
+        var request = FetchAndCacheAsync(trackKey, cleanArtist, cleanTitle, cleanAlbum, durationSeconds);
+        var inFlight = _inFlight.GetOrAdd(trackKey, request);
+        if (ReferenceEquals(inFlight, request))
+        {
+            _ = request.ContinueWith(
+                static (_, state) =>
+                {
+                    if (state is ValueTuple<LyricsService, string> pair)
+                    {
+                        pair.Item1._inFlight.TryRemove(pair.Item2, out Task<LyricsResult>? _);
+                    }
+                },
+                (this, trackKey),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        return AsCacheHit(await inFlight.WaitAsync(ct).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Performs the network fetch for <paramref name="trackKey"/> and populates the caches.
+    /// Shared by every concurrent caller asking for the same track.
+    /// </summary>
+    private async Task<LyricsResult> FetchAndCacheAsync(string trackKey, string artist, string title, string album, int durationSeconds)
+    {
+        // Never throw out of the shared task: a faulted shared task would surface an unobserved
+        // exception (or fault every joined caller) for what is only a lyrics lookup failure.
+        LyricsResult result;
+        try
+        {
+            result = await FetchAsync(artist, title, album, durationSeconds, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
         {
             return EmptyResult;
         }
 
-        try
-        {
-            var result = await FetchAsync(cleanArtist, cleanTitle, cleanAlbum, durationSeconds, ct).ConfigureAwait(false);
-            _memory[trackKey] = result;
+        StoreInMemory(trackKey, result);
 
-            if (result.HasSyncedLyrics && _writeDiskCache)
+        if (result.HasSyncedLyrics && _writeDiskCache)
+        {
+            WriteDiskCache(trackKey, result);
+        }
+
+        return result;
+    }
+
+    /// <summary>Stores a result in memory, evicting entries once the <see cref="MaxMemoryEntries"/> cap is reached.</summary>
+    private void StoreInMemory(string trackKey, LyricsResult result)
+    {
+        if (_memory.Count >= MaxMemoryEntries && !_memory.ContainsKey(trackKey))
+        {
+            // Simple bounded cache: evict the oldest entries (ConcurrentDictionary enumeration is
+            // roughly insertion-ordered) until there is room for the new result.
+            foreach (var key in _memory.Keys)
             {
-                WriteDiskCache(trackKey, result);
-            }
+                if (_memory.Count < MaxMemoryEntries)
+                {
+                    break;
+                }
 
-            return result;
+                _memory.TryRemove(key, out _);
+            }
         }
-        finally
-        {
-            _inFlight.TryRemove(trackKey, out _);
-        }
+
+        _memory[trackKey] = result;
     }
 
     private static async Task<LyricsResult> FetchAsync(string artist, string title, string album, int durationSeconds, CancellationToken ct)
@@ -231,13 +298,12 @@ public sealed class LyricsService
         }
 
         // 4) Free-text LRCLIB query fallback (more forgiving of diacritics/Turkish characters & artist formatting).
-        //    Keep any plain-only hit: many tracks (e.g. "Reckol - SHAKE IT") only have plainLyrics on LRCLIB,
-        //    and we can still surface those when no provider has a time-synced version.
+        //    Only time-synced hits are useful here: the UI renders synced lyrics exclusively, so plain-only
+        //    hits are ignored and the NetEase synced fallback gets a chance instead.
         var searchTitle = strippedTitle.Length > 0 ? strippedTitle : title;
         var searchArtist = strippedArtist.Length > 0 ? strippedArtist : artist;
         var freeQuery = searchArtist.Length > 0 ? $"{searchArtist} {searchTitle}" : searchTitle;
 
-        string? plainLyricsFallback = null;
         var queryMatch = await TryQuerySearchAsync(freeQuery, searchArtist, searchTitle, durationSeconds, ct).ConfigureAwait(false);
         if (queryMatch is not null)
         {
@@ -245,11 +311,6 @@ public sealed class LyricsService
             if (lines.Count > 0)
             {
                 return new LyricsResult { Lines = lines, PlainLyrics = queryMatch.PlainLyrics };
-            }
-
-            if (!string.IsNullOrWhiteSpace(queryMatch.PlainLyrics))
-            {
-                plainLyricsFallback = queryMatch.PlainLyrics;
             }
         }
 
@@ -260,12 +321,6 @@ public sealed class LyricsService
         if (netEaseResult is not null && netEaseResult.HasSyncedLyrics)
         {
             return netEaseResult;
-        }
-
-        // 6) Last resort: LRCLIB's unsynced text so the UI can still show lyrics without timestamps.
-        if (plainLyricsFallback is not null)
-        {
-            return new LyricsResult { PlainLyrics = plainLyricsFallback };
         }
 
         return EmptyResult;
@@ -1101,8 +1156,6 @@ public sealed class LyricsService
 
             var envelope = new CacheEnvelope
             {
-                Artist = string.Empty,
-                Title = string.Empty,
                 PlainLyrics = result.PlainLyrics,
                 Lines = new List<CachedLine>(result.Lines.Count),
             };
@@ -1181,12 +1234,8 @@ public sealed class LyricsService
 
     private sealed class CacheEnvelope
     {
-        [JsonPropertyName("artist")]
-        public string? Artist { get; set; }
-
-        [JsonPropertyName("title")]
-        public string? Title { get; set; }
-
+        // Unknown JSON properties (e.g. a legacy "artist"/"title" written by older versions) are ignored
+        // by System.Text.Json by default, so existing on-disk cache entries stay readable.
         [JsonPropertyName("plainLyrics")]
         public string? PlainLyrics { get; set; }
 

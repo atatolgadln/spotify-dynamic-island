@@ -145,12 +145,6 @@ public sealed class AudioMeterService : IDisposable
         return latest;
     }
 
-    /// <summary>Compatibility shim: returns the smoothed overall level (0..1).</summary>
-    public float GetPeakLevel()
-    {
-        return GetAudioFrame().Level;
-    }
-
     public void Dispose()
     {
         if (_disposed)
@@ -295,6 +289,7 @@ public sealed class AudioMeterService : IDisposable
 
         if (control is not null && meter is not null && pid > 0 && TryStartLoopback(pid, out IAudioClientLoopback? client, out IAudioCaptureClient? capture))
         {
+            try { Marshal.ReleaseComObject(control); } catch { }
             lock (_gate)
             {
                 _activeTier = 1;
@@ -309,6 +304,7 @@ public sealed class AudioMeterService : IDisposable
 
         if (meter is not null)
         {
+            ReleaseSessionMeter();
             lock (_gate)
             {
                 _activeTier = 2;
@@ -414,55 +410,92 @@ public sealed class AudioMeterService : IDisposable
                 float bestPeak = -1f;
                 int bestState = -1;
 
-                for (int i = 0; i < count; i++)
+                try
                 {
-                    if (sessions.GetSession(i, out IAudioSessionControl? controlObj) != 0 || controlObj is not IAudioSessionControl2 c2)
+                    for (int i = 0; i < count; i++)
                     {
-                        continue;
+                        if (sessions.GetSession(i, out IAudioSessionControl? controlObj) != 0 || controlObj is null)
+                        {
+                            if (controlObj is not null)
+                            {
+                                try { Marshal.ReleaseComObject(controlObj); } catch { }
+                            }
+                            continue;
+                        }
+
+                        bool keep = false;
+                        try
+                        {
+                            if (controlObj is not IAudioSessionControl2 c2)
+                            {
+                                continue;
+                            }
+
+                            string sessionId = GetSessionIdentifier(c2);
+                            int pid;
+                            try { c2.GetProcessId(out pid); }
+                            catch { continue; }
+                            if (pid <= 0)
+                            {
+                                continue;
+                            }
+
+                            if (!MatchesTarget(target, pid, sessionId))
+                            {
+                                continue;
+                            }
+
+                            int state = 0;
+                            try { c2.GetState(out state); } catch { }
+
+                            IAudioMeterInformation? m = GetSessionMeter(c2);
+                            float peak = -1f;
+                            if (m is not null)
+                            {
+                                try { if (m.GetPeakValue(out peak) != 0) peak = -1f; } catch { peak = -1f; }
+                            }
+
+                            bool better = bestControl is null ||
+                                         (state == 1 && bestState != 1) ||   // prefer active
+                                         (state == bestState && peak > bestPeak);
+                            if (better)
+                            {
+                                if (bestControl is not null)
+                                {
+                                    try { Marshal.ReleaseComObject(bestControl); } catch { }
+                                }
+                                bestControl = c2;
+                                bestMeter = m;
+                                bestPid = pid;
+                                bestPeak = peak;
+                                bestState = state;
+                                keep = true;
+                            }
+                        }
+                        finally
+                        {
+                            if (!keep)
+                            {
+                                try { Marshal.ReleaseComObject(controlObj); } catch { }
+                            }
+                        }
                     }
 
-                    string sessionId = GetSessionIdentifier(c2);
-                    int pid;
-                    try { c2.GetProcessId(out pid); }
-                    catch { continue; }
-                    if (pid <= 0)
+                    if (bestControl is not null && bestMeter is not null)
                     {
-                        continue;
-                    }
-
-                    if (!MatchesTarget(target, pid, sessionId))
-                    {
-                        continue;
-                    }
-
-                    int state = 0;
-                    try { c2.GetState(out state); } catch { }
-
-                    IAudioMeterInformation? m = GetSessionMeter(c2);
-                    float peak = -1f;
-                    if (m is not null)
-                    {
-                        try { if (m.GetPeakValue(out peak) != 0) peak = -1f; } catch { peak = -1f; }
-                    }
-
-                    bool better = bestControl is null ||
-                                 (state == 1 && bestState != 1) ||   // prefer active
-                                 (state == bestState && peak > bestPeak);
-                    if (better)
-                    {
-                        bestControl = c2;
-                        bestMeter = m;
-                        bestPid = pid;
-                        bestPeak = peak;
-                        bestState = state;
+                        outControl = bestControl;
+                        outMeter = bestMeter;
+                        outPid = bestPid;
+                        bestControl = null;
+                        bestMeter = null;
                     }
                 }
-
-                if (bestControl is not null && bestMeter is not null)
+                finally
                 {
-                    outControl = bestControl;
-                    outMeter = bestMeter;
-                    outPid = bestPid;
+                    if (bestControl is not null)
+                    {
+                        try { Marshal.ReleaseComObject(bestControl); } catch { }
+                    }
                 }
             }
             finally
@@ -572,7 +605,7 @@ public sealed class AudioMeterService : IDisposable
     {
         try
         {
-            var proc = System.Diagnostics.Process.GetProcessById(pid);
+            using var proc = System.Diagnostics.Process.GetProcessById(pid);
             string name = proc?.ProcessName ?? string.Empty;
             return name.ToLowerInvariant();
         }
@@ -879,7 +912,7 @@ public sealed class AudioMeterService : IDisposable
             _fftReal[i] = mono[i] * _window[i];
         }
 
-        // In-place Cooley-Tukey (radix-2). n is a power of two (512).
+        // In-place Cooley-Tukey (radix-2). n is a power of two (1024).
         BitReversalPermute(_fftReal, _fftImag, n);
         for (int size = 2; size <= n; size <<= 1)
         {
@@ -979,12 +1012,6 @@ public sealed class AudioMeterService : IDisposable
         float punch = Math.Clamp(diff / 0.22f, 0f, 1f);
         _smoothBeat += (punch - _smoothBeat) * (punch > _smoothBeat ? 0.65f : 0.25f);
         return _smoothBeat;
-    }
-
-    private static float Smooth(double raw)
-    {
-        // Convert a magnitude sum into a 0..1-ish value with light gain.
-        return Math.Clamp((float)(raw * 0.0004), 0f, 1f);
     }
 
     private static void BitReversalPermute(double[] re, double[] im, int n)

@@ -39,13 +39,6 @@ namespace SpotifyDynamicIsland
         private const double ExpandedHeightCompact = 152;
         private const double ExpandedCorner = 28;
 
-        // ---- Sizes of the fixed 428px wide content frame ---------------------
-        private const double ArtFrameWidth = 428;
-        private const double CollapsedLeftClip = (ArtFrameWidth - CollapsedWidth) / 2.0; // 59 — no side margin in collapsed mode
-        private const double ExpandedSideMargin = 16;
-        private const double CollapsedArtMarginLeft = 9;
-        private const double CollapsedArtMarginTop = 7;
-
         // ---- Timings --------------------------------------------------------
         private const int ExpandDelayMs = 100;
         private const int CollapseDelayMs = 350;
@@ -82,7 +75,6 @@ namespace SpotifyDynamicIsland
         private const double TimerIntervalMs = 150;
 
         private static readonly Color SpotifyGreen = Color.FromRgb(29, 185, 84);
-        private static readonly Color InactiveGreen = Color.FromRgb(46, 60, 50);
         private static readonly SolidColorBrush WhiteBrush = CreateFrozenBrush(Colors.White);
 
         private readonly MediaService _mediaService;
@@ -130,36 +122,6 @@ namespace SpotifyDynamicIsland
         private Color _accentColor = SpotifyGreen;
         private AuroraPalette _palette = AuroraPalette.Default;
 
-
-
-        private sealed class AnimatableFace
-        {
-            public FrameworkElement Element { get; }
-            public double FromWidth { get; }
-            public double FromHeight { get; }
-            public double FromCorner { get; }
-            public bool EnteringCollapsed { get; }
-
-            private bool _isCollapsed;
-
-            public AnimatableFace(FrameworkElement element, double fromWidth, double fromHeight, double fromCorner, bool enteringCollapsed)
-            {
-                Element = element;
-                FromWidth = fromWidth;
-                FromHeight = fromHeight;
-                FromCorner = fromCorner;
-                EnteringCollapsed = enteringCollapsed;
-                _isCollapsed = enteringCollapsed;
-            }
-
-            public void ApplyCollapsed(bool collapsed)
-            {
-                _isCollapsed = collapsed;
-                Element.Opacity = collapsed ? 1 : 0;
-                Element.IsHitTestVisible = collapsed;
-            }
-        }
-
         public MainWindow(MediaService mediaService, LyricsService lyricsService, SettingsService settingsService)
         {
             ArgumentNullException.ThrowIfNull(mediaService);
@@ -170,6 +132,7 @@ namespace SpotifyDynamicIsland
             _lyricsService = lyricsService;
             _settingsService = settingsService;
             _settings = settingsService.Load();
+            _lyricsEnabledForView = _settings.ShowLyricsInExpanded;
 
             // Device- and battery-aware target FPS for the audio-reactive controls.
             _performanceService = new PerformanceService();
@@ -486,6 +449,7 @@ namespace SpotifyDynamicIsland
             }
 
             _settings = _settingsService.Load();
+            _lyricsEnabledForView = _settings.ShowLyricsInExpanded;
             RefreshPosition();
             ApplyEqualizerColors();
             UpdateCollapsedLabel(animate: true);
@@ -863,6 +827,8 @@ namespace SpotifyDynamicIsland
         private void OnLyricsToggleClick(object sender, RoutedEventArgs e)
         {
             _lyricsEnabledForView = LyricsToggle.IsChecked != false;
+            _settings.ShowLyricsInExpanded = _lyricsEnabledForView;
+            _settingsService.Save(_settings);
             UpdateLyricsVisibility();
             UpdateLyricLines(force: true);
             UpdateCollapsedLabel(animate: true);
@@ -1735,42 +1701,20 @@ namespace SpotifyDynamicIsland
             ExpandedLayer.Visibility = Visibility.Visible;
             ExpandedLayer.IsHitTestVisible = true;
 
-            ArtFrameTransform(expanded: true);
             CollapsedArtFrame.Opacity = 0;
             CollapsedArtFrame.Visibility = Visibility.Collapsed;
-
-            UpdateCoreExpandedVisuals();
         }
 
         private void ApplyCollapsedChrome()
         {
             UpdateClipRegions();
 
-            ArtFrameTransform(expanded: false);
             CollapsedArtFrame.Visibility = Visibility.Visible;
             CollapsedArtFrame.Opacity = 1;
 
             // Hide the collapsed label/equalizer while the 428px content is clipped to 310.
             CollapsedArtFrame.IsHitTestVisible = true;
             ExpandedLayer.IsHitTestVisible = false;
-        }
-
-        private void UpdateCoreExpandedVisuals()
-        {
-            UpdateClipRegions();
-
-            // Restore the collapsed row visibility (it stays in the visual tree, just hidden in expanded state).
-            CollapsedLayer.Visibility = CollapsedLayer.Visibility; // no-op; visibility driven by the fade helpers
-        }
-
-        private void ArtFrameTransform(bool expanded)
-        {
-            // The album art is the same 24x24 element in collapsed mode; the 56x56 art lives
-            // inside ExpandedLayer. Nothing to interpolate here beyond the art placeholder.
-            if (expanded)
-            {
-                CollapsedArtFrame.Visibility = Visibility.Collapsed;
-            }
         }
 
         private void AnimatePill(double toWidth, double toHeight, double toCorner, TimeSpan duration, bool enteringCollapsed)
@@ -1922,6 +1866,13 @@ namespace SpotifyDynamicIsland
 
         private void StopAllTimers()
         {
+            if (_expandTimer is not null)
+            {
+                _expandTimer.Stop();
+                _expandTimer.Tick -= OnExpandTimerTick;
+                _expandTimer = null;
+            }
+
             if (_collapseTimer is not null)
             {
                 _collapseTimer.Stop();
@@ -1944,11 +1895,6 @@ namespace SpotifyDynamicIsland
             {
                 UpdatePlaybackTimer();
                 return;
-            }
-
-            if (_settings.AutoHideWhenPaused && IsVisible)
-            {
-                // Nothing to do while playing.
             }
 
             UpdateProgress(force: false);
@@ -2023,7 +1969,10 @@ namespace SpotifyDynamicIsland
             }
 
             long totalSeconds = (long)value.TotalSeconds;
-            return $"{totalSeconds / 60}:{totalSeconds % 60:00}";
+            long hours = totalSeconds / 3600;
+            long minutes = (totalSeconds % 3600) / 60;
+            long seconds = totalSeconds % 60;
+            return hours > 0 ? $"{hours}:{minutes:00}:{seconds:00}" : $"{minutes}:{seconds:00}";
         }
 
         private void OnSeekBarPreview(double ratio)
@@ -2178,7 +2127,7 @@ namespace SpotifyDynamicIsland
 
         private void OnShuffleClick(object sender, RoutedEventArgs e)
         {
-            if (_isDisposed || _transportBusy || _track is null)
+            if (_isDisposed || _transportBusy || _track is null || !_track.CanShuffle)
             {
                 return;
             }
@@ -2190,7 +2139,7 @@ namespace SpotifyDynamicIsland
 
         private void OnRepeatClick(object sender, RoutedEventArgs e)
         {
-            if (_isDisposed || _transportBusy || _track is null)
+            if (_isDisposed || _transportBusy || _track is null || !_track.CanRepeat)
             {
                 return;
             }
@@ -2211,11 +2160,13 @@ namespace SpotifyDynamicIsland
             SolidColorBrush accentBrush = CreateFrozenBrush(_accentColor);
             SolidColorBrush inactiveBrush = CreateFrozenBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF));
 
+            ShuffleButton.IsEnabled = track?.CanShuffle == true;
             bool shuffleOn = track?.IsShuffleActive == true;
             ShuffleButton.Foreground = shuffleOn ? accentBrush : inactiveBrush;
             ShuffleDot.Fill = accentBrush;
             ShuffleDot.Visibility = shuffleOn ? Visibility.Visible : Visibility.Hidden;
 
+            RepeatButton.IsEnabled = track?.CanRepeat == true;
             RepeatMode repeat = track?.RepeatMode ?? RepeatMode.None;
             bool repeatOn = repeat != RepeatMode.None;
             RepeatButton.Foreground = repeatOn ? accentBrush : inactiveBrush;
@@ -2272,15 +2223,21 @@ namespace SpotifyDynamicIsland
                 return;
             }
 
-            if (Dispatcher.CheckAccess())
+            void Apply()
             {
                 ApplyPerformanceTargets();
+                RefreshPosition();
+            }
+
+            if (Dispatcher.CheckAccess())
+            {
+                Apply();
             }
             else if (!Dispatcher.HasShutdownStarted)
             {
                 try
                 {
-                    _ = Dispatcher.BeginInvoke(new Action(ApplyPerformanceTargets));
+                    _ = Dispatcher.BeginInvoke(new Action(Apply));
                 }
                 catch (TaskCanceledException)
                 {
@@ -2327,15 +2284,6 @@ namespace SpotifyDynamicIsland
             var brush = new SolidColorBrush(color);
             brush.Freeze();
             return brush;
-        }
-
-        private static Color Blend(Color a, Color b, double t)
-        {
-            t = Math.Clamp(t, 0.0, 1.0);
-            return Color.FromRgb(
-                (byte)(a.R + (b.R - a.R) * t),
-                (byte)(a.G + (b.G - a.G) * t),
-                (byte)(a.B + (b.B - a.B) * t));
         }
     }
 }

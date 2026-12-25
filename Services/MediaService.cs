@@ -31,6 +31,7 @@ public sealed class MediaService : IDisposable
     // does not yank the UI away while it keeps playing. Cleared when the session disappears,
     // pauses while another session is playing, or when SpotifyOnly is toggled.
     private string? _pinnedSessionId;
+    private GlobalSystemMediaTransportControlsSession? _pinnedSession;
 
     private string? _lastArtTrackKey;
     private BitmapImage? _lastAlbumArt;
@@ -86,6 +87,7 @@ public sealed class MediaService : IDisposable
 
         SpotifyOnly = value;
         _pinnedSessionId = null;
+        _pinnedSession = null;
         RefreshActiveSession();
     }
 
@@ -171,8 +173,19 @@ public sealed class MediaService : IDisposable
 
         try
         {
+            bool alreadyRunning;
             Process[] existing = GetSpotifyProcesses();
-            bool alreadyRunning = existing.Length > 0;
+            try
+            {
+                alreadyRunning = existing.Length > 0;
+            }
+            finally
+            {
+                foreach (var p in existing)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
 
             if (!alreadyRunning)
             {
@@ -365,6 +378,9 @@ public sealed class MediaService : IDisposable
             }
         }
 
+        _pinnedSessionId = null;
+        _pinnedSession = null;
+
         if (_activeSession is not null)
         {
             _activeSession.MediaPropertiesChanged -= OnMediaPropertiesChanged;
@@ -509,8 +525,12 @@ public sealed class MediaService : IDisposable
         var active = _activeSession;
         if (active is not null)
         {
-            currentIndex = ordered.FindIndex(s => ReferenceEquals(s, active) ||
-                string.Equals(s.SourceAppUserModelId, active.SourceAppUserModelId, StringComparison.OrdinalIgnoreCase));
+            currentIndex = ordered.FindIndex(s => ReferenceEquals(s, active));
+            if (currentIndex < 0)
+            {
+                currentIndex = ordered.FindIndex(s =>
+                    string.Equals(s.SourceAppUserModelId, active.SourceAppUserModelId, StringComparison.OrdinalIgnoreCase));
+            }
         }
 
         if (currentIndex < 0)
@@ -520,6 +540,7 @@ public sealed class MediaService : IDisposable
 
         int targetIndex = ((currentIndex + delta) % count + count) % count;
         var target = ordered[targetIndex];
+        _pinnedSession = target;
         _pinnedSessionId = target.SourceAppUserModelId;
 
         ApplyActiveSession(target);
@@ -544,6 +565,7 @@ public sealed class MediaService : IDisposable
         }
 
         var target = ordered[index];
+        _pinnedSession = target;
         _pinnedSessionId = target.SourceAppUserModelId;
 
         ApplyActiveSession(target);
@@ -778,17 +800,29 @@ public sealed class MediaService : IDisposable
         // 1) Manual pin: keep the user-chosen session while it exists and is either playing
         //    or nothing else is playing. Drop the pin when it paused (someone else is playing)
         //    or when it disappeared.
+        var pinnedRef = _pinnedSession;
         var pinned = _pinnedSessionId;
-        if (!string.IsNullOrEmpty(pinned))
+        if (pinnedRef is not null || !string.IsNullOrEmpty(pinned))
         {
-            var pinnedSession = sessions.FirstOrDefault(s =>
-                string.Equals(s.SourceAppUserModelId, pinned, StringComparison.OrdinalIgnoreCase));
+            GlobalSystemMediaTransportControlsSession? pinnedSession = null;
+            if (pinnedRef is not null)
+            {
+                pinnedSession = sessions.FirstOrDefault(s => ReferenceEquals(s, pinnedRef));
+            }
+            if (pinnedSession is null && !string.IsNullOrEmpty(pinned))
+            {
+                pinnedSession = sessions.FirstOrDefault(s =>
+                    string.Equals(s.SourceAppUserModelId, pinned, StringComparison.OrdinalIgnoreCase));
+            }
+
             if (pinnedSession is not null &&
                 (IsSessionPlaying(pinnedSession) || !sessions.Any(IsSessionPlaying)))
             {
+                _pinnedSession = pinnedSession;
                 return pinnedSession;
             }
 
+            _pinnedSession = null;
             _pinnedSessionId = null;
         }
 
@@ -855,7 +889,7 @@ public sealed class MediaService : IDisposable
         {
             // A background session started playing. Spotify gets auto-priority immediately
             // unless the user explicitly pinned a session.
-            if (IsSessionPlaying(sender) && IsSpotifySession(sender) && _pinnedSessionId is null)
+            if (IsSessionPlaying(sender) && IsSpotifySession(sender) && _pinnedSession is null && _pinnedSessionId is null)
             {
                 RefreshActiveSession();
             }
@@ -1036,7 +1070,7 @@ public sealed class MediaService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(sourceAppId))
         {
-            return "Medya";
+            return Strings.Media;
         }
 
         string raw = sourceAppId.Trim();
@@ -1110,7 +1144,7 @@ public sealed class MediaService : IDisposable
         cleaned = cleaned.Trim().Trim('_', '-', ' ');
         if (cleaned.Length == 0)
         {
-            return "Medya";
+            return Strings.Media;
         }
 
         return char.ToUpperInvariant(cleaned[0]) + cleaned[1..];
@@ -2045,77 +2079,87 @@ public sealed class MediaService : IDisposable
             return false;
         }
 
-        var processIds = new HashSet<int>();
-        foreach (var process in processes)
-        {
-            try
-            {
-                processIds.Add(process.Id);
-            }
-            catch
-            {
-                // Process may have exited.
-            }
-        }
-
-        bool minimizedAny = false;
-
-        foreach (var process in processes)
-        {
-            try
-            {
-                nint hwnd = process.MainWindowHandle;
-                if (hwnd != 0 && IsWindowVisible(hwnd))
-                {
-                    ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
-                    minimizedAny = true;
-                }
-            }
-            catch
-            {
-                // Process may have exited; the EnumWindows pass below still covers it.
-            }
-        }
-
-        // EnumWindows fallback: catches Store/MSIX windows with no MainWindowHandle
-        // and secondary windows that belong to the Spotify process tree.
         try
         {
-            EnumWindows((hWnd, _) =>
+            var processIds = new HashSet<int>();
+            foreach (var process in processes)
             {
                 try
                 {
-                    if (hWnd == 0 || !IsWindowVisible(hWnd))
-                    {
-                        return true;
-                    }
+                    processIds.Add(process.Id);
+                }
+                catch
+                {
+                    // Process may have exited.
+                }
+            }
 
-                    if (IsWindowMinimized(hWnd))
-                    {
-                        return true;
-                    }
+            bool minimizedAny = false;
 
-                    GetWindowThreadProcessId(hWnd, out uint windowPid);
-                    if (processIds.Contains((int)windowPid))
+            foreach (var process in processes)
+            {
+                try
+                {
+                    nint hwnd = process.MainWindowHandle;
+                    if (hwnd != 0 && IsWindowVisible(hwnd))
                     {
-                        ShowWindow(hWnd, SW_SHOWMINNOACTIVE);
+                        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
                         minimizedAny = true;
                     }
                 }
                 catch
                 {
-                    // Keep enumerating.
+                    // Process may have exited; the EnumWindows pass below still covers it.
                 }
+            }
 
-                return true;
-            }, IntPtr.Zero);
+            // EnumWindows fallback: catches Store/MSIX windows with no MainWindowHandle
+            // and secondary windows that belong to the Spotify process tree.
+            try
+            {
+                EnumWindows((hWnd, _) =>
+                {
+                    try
+                    {
+                        if (hWnd == 0 || !IsWindowVisible(hWnd))
+                        {
+                            return true;
+                        }
+
+                        if (IsWindowMinimized(hWnd))
+                        {
+                            return true;
+                        }
+
+                        GetWindowThreadProcessId(hWnd, out uint windowPid);
+                        if (processIds.Contains((int)windowPid))
+                        {
+                            ShowWindow(hWnd, SW_SHOWMINNOACTIVE);
+                            minimizedAny = true;
+                        }
+                    }
+                    catch
+                    {
+                        // Keep enumerating.
+                    }
+
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch
+            {
+                // Enumeration is best effort.
+            }
+
+            return minimizedAny;
         }
-        catch
+        finally
         {
-            // Enumeration is best effort.
+            foreach (var process in processes)
+            {
+                try { process.Dispose(); } catch { }
+            }
         }
-
-        return minimizedAny;
     }
 
     private static bool IsWindowMinimized(nint hWnd)
@@ -2207,32 +2251,17 @@ public sealed class MediaService : IDisposable
     private static nint FindSpotifyMainWindowHandle()
     {
         var processes = GetSpotifyProcesses();
-        foreach (var process in processes)
-        {
-            try
-            {
-                nint hwnd = process.MainWindowHandle;
-                if (hwnd != 0)
-                {
-                    return hwnd;
-                }
-            }
-            catch
-            {
-                // Ignore exited processes.
-            }
-        }
-
-        // Fallback for Store/MSIX clients whose MainWindowHandle stays 0.
-        nint found = 0;
         try
         {
-            var processIds = new HashSet<int>();
             foreach (var process in processes)
             {
                 try
                 {
-                    processIds.Add(process.Id);
+                    nint hwnd = process.MainWindowHandle;
+                    if (hwnd != 0)
+                    {
+                        return hwnd;
+                    }
                 }
                 catch
                 {
@@ -2240,41 +2269,66 @@ public sealed class MediaService : IDisposable
                 }
             }
 
-            if (processIds.Count == 0)
+            // Fallback for Store/MSIX clients whose MainWindowHandle stays 0.
+            nint found = 0;
+            try
             {
-                return 0;
+                var processIds = new HashSet<int>();
+                foreach (var process in processes)
+                {
+                    try
+                    {
+                        processIds.Add(process.Id);
+                    }
+                    catch
+                    {
+                        // Ignore exited processes.
+                    }
+                }
+
+                if (processIds.Count == 0)
+                {
+                    return 0;
+                }
+
+                EnumWindows((hWnd, _) =>
+                {
+                    try
+                    {
+                        if (hWnd == 0 || !IsWindowVisible(hWnd))
+                        {
+                            return true;
+                        }
+
+                        GetWindowThreadProcessId(hWnd, out uint windowPid);
+                        if (processIds.Contains((int)windowPid))
+                        {
+                            found = hWnd;
+                            return false;
+                        }
+                    }
+                    catch
+                    {
+                        // Keep enumerating.
+                    }
+
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch
+            {
+                // Best effort.
             }
 
-            EnumWindows((hWnd, _) =>
-            {
-                try
-                {
-                    if (hWnd == 0 || !IsWindowVisible(hWnd))
-                    {
-                        return true;
-                    }
-
-                    GetWindowThreadProcessId(hWnd, out uint windowPid);
-                    if (processIds.Contains((int)windowPid))
-                    {
-                        found = hWnd;
-                        return false;
-                    }
-                }
-                catch
-                {
-                    // Keep enumerating.
-                }
-
-                return true;
-            }, IntPtr.Zero);
+            return found;
         }
-        catch
+        finally
         {
-            // Best effort.
+            foreach (var process in processes)
+            {
+                try { process.Dispose(); } catch { }
+            }
         }
-
-        return found;
     }
 
     private const int WM_APPCOMMAND = 0x0319;

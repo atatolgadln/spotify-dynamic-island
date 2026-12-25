@@ -17,6 +17,7 @@ public static class Strings
     public static string WaitingForSpotify => IsTurkish ? "Spotify bekleniyor..." : "Waiting for Spotify...";
     public static string WaitingForMedia => IsTurkish ? "Medya bekleniyor..." : "Waiting for media...";
     public static string UnknownTrack => IsTurkish ? "Bilinmeyen şarkı" : "Unknown track";
+    public static string Media => IsTurkish ? "Medya" : "Media";
 
     // MainWindow — tooltips
     public static string TooltipPrevMedia => IsTurkish ? "Önceki medya kaynağı (kaydır)" : "Previous media source (scroll)";

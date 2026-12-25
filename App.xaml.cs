@@ -71,6 +71,15 @@ namespace SpotifyDynamicIsland
             {
                 _settingsService = new SettingsService();
                 _settings = _settingsService.Load();
+
+                // Velopack updates install each version into its own app-x.y.z folder, so the Run
+                // registry entry still points at the previous version's executable. Re-apply the
+                // startup setting on every launch to refresh it to the current process path.
+                if (_settings.StartWithWindows)
+                {
+                    _settingsService.ApplyStartupSetting(true);
+                }
+
                 _mediaService = new MediaService();
                 _mediaService.SetSpotifyOnly(_settings.SpotifyOnly);
                 _lyricsService = new LyricsService();
@@ -272,7 +281,9 @@ namespace SpotifyDynamicIsland
             }
             else if (e.Button == WinForms.MouseButtons.Right)
             {
-                ShowTrayMenu();
+                // Defer by one input tick so Windows 11's tray overflow flyout finishes
+                // handling WM_RBUTTONUP before our popup takes foreground focus.
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(ShowTrayMenu));
             }
         }
 

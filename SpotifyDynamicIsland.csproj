@@ -10,7 +10,7 @@
     <AssemblyName>SpotifyDynamicIsland</AssemblyName>
     <RootNamespace>SpotifyDynamicIsland</RootNamespace>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.1.7</Version>
+    <Version>1.1.8</Version>
     <Product>Spotify Dynamic Island</Product>
     <!-- Custom entry point: Velopack hooks run before WPF initializes. -->
     <StartupObject>SpotifyDynamicIsland.App</StartupObject>

@@ -128,6 +128,7 @@ namespace SpotifyDynamicIsland
         private CancellationTokenSource? _lyricsCts;
 
         private Color _accentColor = SpotifyGreen;
+        private AuroraPalette _palette = AuroraPalette.Default;
 
 
 
@@ -206,7 +207,7 @@ namespace SpotifyDynamicIsland
             // the work-area top. The pill inside it sits at Margin.Top = 6.
             RefreshPosition();
 
-            ApplyAccent(_accentColor, animate: false);
+            ApplyPalette(_palette, animate: false);
             ApplyEqualizerVisual(false);
             ApplyCollapsedText(ComputeCollapsedText(), animate: false);
             UpdateSeekBarPlayingState();
@@ -624,14 +625,9 @@ namespace SpotifyDynamicIsland
             CollapsedArtPlaceholder.Visibility = hasArt ? Visibility.Collapsed : Visibility.Visible;
             ExpandedArtPlaceholder.Visibility = hasArt ? Visibility.Collapsed : Visibility.Visible;
 
-            // ---- Accent colour (glow + seek fill + equalizer) ----
-            Color accent = track is not null ? track.AccentColor : SpotifyGreen;
-            if (accent.A == 0)
-            {
-                accent = SpotifyGreen;
-            }
-
-            ApplyAccent(accent, animate: true);
+            // ---- 3-layer aurora palette + UI accent ----
+            AuroraPalette palette = track is { Palette.Accent.A: > 0 } ? track.Palette : AuroraPalette.Default;
+            ApplyPalette(palette, animate: true);
 
             // ---- Text ----
             if (track is null)
@@ -1181,13 +1177,13 @@ namespace SpotifyDynamicIsland
         //  Accent colour
         // =====================================================================
 
-        private void ApplyAccent(Color accent, bool animate)
+        private void ApplyPalette(AuroraPalette palette, bool animate)
         {
             _ = animate;
-            _accentColor = accent;
+            _palette = palette;
+            _accentColor = palette.Accent;
 
-            SolidColorBrush seekBrush = CreateFrozenBrush(accent);
-            SeekBar.AccentBrush = seekBrush;
+            SeekBar.Palette = palette;
 
             ApplyEqualizerColors();
             UpdateShuffleRepeatVisuals();
@@ -1195,7 +1191,7 @@ namespace SpotifyDynamicIsland
 
         private void ApplyEqualizerColors()
         {
-            MiniWave.AccentBrush = CreateFrozenBrush(_accentColor);
+            MiniWave.Palette = _palette;
             MiniWave.Opacity = _track?.IsPlaying == true ? 0.98 : 0.72;
         }
 

@@ -29,6 +29,7 @@ public sealed class TrackInfo
     public DateTimeOffset TimelineUpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public BitmapImage? AlbumArt { get; set; }
     public Color AccentColor { get; set; } = Color.FromRgb(29, 185, 84);
+    public AuroraPalette Palette { get; set; } = AuroraPalette.Default;
 
     public string TrackKey => $"{SourceAppId.Trim().ToLowerInvariant()}||{Artist.Trim().ToLowerInvariant()}||{Title.Trim().ToLowerInvariant()}";
 

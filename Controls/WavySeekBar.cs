@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using SpotifyDynamicIsland.Models;
 using SpotifyDynamicIsland.Services;
 
 namespace SpotifyDynamicIsland.Controls;
@@ -58,6 +59,15 @@ public sealed class WavySeekBar : FrameworkElement
             DefaultAccentBrush,
             FrameworkPropertyMetadataOptions.AffectsRender,
             OnAccentBrushChanged));
+
+    public static readonly DependencyProperty PaletteProperty = DependencyProperty.Register(
+        nameof(Palette),
+        typeof(AuroraPalette),
+        typeof(WavySeekBar),
+        new FrameworkPropertyMetadata(
+            AuroraPalette.Default,
+            FrameworkPropertyMetadataOptions.AffectsRender,
+            OnPaletteChanged));
 
     public static readonly DependencyProperty TrackBrushProperty = DependencyProperty.Register(
         nameof(TrackBrush),
@@ -133,7 +143,7 @@ public sealed class WavySeekBar : FrameworkElement
         Height = ControlHeight;
 
         (_waveLayer1Brush, _waveLayer2Brush, _waveLayer3Brush, _playedBaseBrush, _thumbRingBrush, _thumbCoreBrush, _thumbGlowBrush) =
-            CreateAuroraResources(DefaultAccentBrush);
+            CreateAuroraResources(AuroraPalette.Default);
 
         _timer = new DispatcherTimer(DispatcherPriority.Render)
         {
@@ -198,6 +208,12 @@ public sealed class WavySeekBar : FrameworkElement
     {
         get => (Brush)GetValue(AccentBrushProperty);
         set => SetValue(AccentBrushProperty, value);
+    }
+
+    public AuroraPalette Palette
+    {
+        get => (AuroraPalette)GetValue(PaletteProperty);
+        set => SetValue(PaletteProperty, value);
     }
 
     public Brush TrackBrush
@@ -693,8 +709,17 @@ public sealed class WavySeekBar : FrameworkElement
     {
         var bar = (WavySeekBar)d;
         Brush brush = (e.NewValue as Brush) ?? DefaultAccentBrush;
+        AuroraPalette palette = AuroraPalette.FromSingleAccent(ResolveColor(brush));
         (bar._waveLayer1Brush, bar._waveLayer2Brush, bar._waveLayer3Brush, bar._playedBaseBrush, bar._thumbRingBrush, bar._thumbCoreBrush, bar._thumbGlowBrush) =
-            CreateAuroraResources(brush);
+            CreateAuroraResources(palette);
+    }
+
+    private static void OnPaletteChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        var bar = (WavySeekBar)d;
+        AuroraPalette palette = (AuroraPalette)e.NewValue;
+        (bar._waveLayer1Brush, bar._waveLayer2Brush, bar._waveLayer3Brush, bar._playedBaseBrush, bar._thumbRingBrush, bar._thumbCoreBrush, bar._thumbGlowBrush) =
+            CreateAuroraResources(palette);
     }
 
     private static void OnTrackBrushChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -707,44 +732,16 @@ public sealed class WavySeekBar : FrameworkElement
         // ThumbBrush is used directly during render; AffectsRender on the DP handles invalidation.
     }
 
-    /// <summary>
-    /// Derives the 3-tone luminous aurora palette from the accent brush using HSL conversion:
-    /// Layer 1 = deep saturated accent, Layer 2 = hue-shifted warm-bright, Layer 3 = pastel highlight.
-    /// </summary>
-    private static (Brush layer1, Brush layer2, Brush layer3, Brush playedBase, Brush ring, Brush core, Brush glow) CreateAuroraResources(Brush accentBrush)
+    private static (Brush layer1, Brush layer2, Brush layer3, Brush playedBase, Brush ring, Brush core, Brush glow) CreateAuroraResources(AuroraPalette palette)
     {
-        Color c = ResolveColor(accentBrush);
+        (Brush layer1, Brush layer2, Brush layer3, Brush playedBase) = palette.CreateWaveBrushes();
 
-        RgbToHsl(c, out double h, out double s, out double l);
+        Color coreColor = palette.GetThumbCoreColor();
+        Color glowColor = palette.GetThumbGlowColor();
 
-        // Layer 1: deep, saturated accent.
-        Color deep = HslToRgb(h, Math.Clamp(s * 1.18, 0.0, 1.0), Math.Clamp(l * 0.90, 0.0, 1.0));
-
-        // Layer 2: hue-shifted (~+22 deg toward warm gold / analogous bright), lightened.
-        Color warm = HslToRgb(h + 22.0, Math.Clamp(s * 1.08, 0.0, 1.0), Math.Clamp(l + 0.14, 0.0, 0.82));
-
-        // Layer 3: strongly lightened pastel-white highlight.
-        Color highlight = HslToRgb(h + 8.0, Math.Clamp(s * 0.72, 0.0, 1.0), Math.Clamp(l + 0.34, 0.0, 0.93));
-
-        Brush layer1 = CreateVerticalGradient(
-            Color.FromArgb(0xD0, deep.R, deep.G, deep.B),
-            Color.FromArgb(0x86, deep.R, deep.G, deep.B),
-            Color.FromArgb(0x45, deep.R, deep.G, deep.B));
-
-        Brush layer2 = CreateVerticalGradient(
-            Color.FromArgb(0xD6, warm.R, warm.G, warm.B),
-            Color.FromArgb(0x7C, warm.R, warm.G, warm.B),
-            Color.FromArgb(0x30, warm.R, warm.G, warm.B));
-
-        Brush layer3 = CreateVerticalGradient(
-            Color.FromArgb(0xB0, highlight.R, highlight.G, highlight.B),
-            Color.FromArgb(0x4E, highlight.R, highlight.G, highlight.B),
-            Color.FromArgb(0x12, highlight.R, highlight.G, highlight.B));
-
-        Brush playedBase = CreateFrozenBrush(0xFF, deep.R, deep.G, deep.B);
         Brush ring = CreateFrozenBrush(0xFF, 0xFF, 0xFF, 0xFF);
-        Brush core = CreateFrozenBrush(0xFF, c.R, c.G, c.B);
-        Brush glow = CreateFrozenBrush(0x3A, warm.R, warm.G, warm.B);
+        Brush core = CreateFrozenBrush(0xFF, coreColor.R, coreColor.G, coreColor.B);
+        Brush glow = CreateFrozenBrush(0x3A, glowColor.R, glowColor.G, glowColor.B);
 
         return (layer1, layer2, layer3, playedBase, ring, core, glow);
     }
@@ -760,85 +757,6 @@ public sealed class WavySeekBar : FrameworkElement
             return gb.GradientStops[gb.GradientStops.Count / 2].Color;
         }
         return DefaultAccentColor;
-    }
-
-    private static LinearGradientBrush CreateVerticalGradient(Color top, Color mid, Color bottom)
-    {
-        var brush = new LinearGradientBrush(
-            new GradientStopCollection
-            {
-                new GradientStop(top, 0.0),
-                new GradientStop(mid, 0.52),
-                new GradientStop(bottom, 1.0),
-            },
-            new Point(0, 0),
-            new Point(0, 1));
-        brush.Freeze();
-        return brush;
-    }
-
-    private static void RgbToHsl(Color c, out double h, out double s, out double l)
-    {
-        double r = c.R / 255.0;
-        double g = c.G / 255.0;
-        double b = c.B / 255.0;
-
-        double max = Math.Max(r, Math.Max(g, b));
-        double min = Math.Min(r, Math.Min(g, b));
-        double delta = max - min;
-
-        l = (max + min) * 0.5;
-
-        if (delta < 1e-6)
-        {
-            h = 0.0;
-            s = 0.0;
-            return;
-        }
-
-        s = delta / (1.0 - Math.Abs((2.0 * l) - 1.0));
-
-        if (max == r)
-        {
-            h = 60.0 * (((g - b) / delta) % 6.0);
-        }
-        else if (max == g)
-        {
-            h = 60.0 * (((b - r) / delta) + 2.0);
-        }
-        else
-        {
-            h = 60.0 * (((r - g) / delta) + 4.0);
-        }
-
-        if (h < 0.0)
-        {
-            h += 360.0;
-        }
-    }
-
-    private static Color HslToRgb(double h, double s, double l)
-    {
-        h = ((h % 360.0) + 360.0) % 360.0;
-        s = Math.Clamp(s, 0.0, 1.0);
-        l = Math.Clamp(l, 0.0, 1.0);
-
-        double c = (1.0 - Math.Abs((2.0 * l) - 1.0)) * s;
-        double x = c * (1.0 - Math.Abs(((h / 60.0) % 2.0) - 1.0));
-        double m = l - (c * 0.5);
-
-        double r, g, b;
-        if (h < 60.0) { r = c; g = x; b = 0.0; }
-        else if (h < 120.0) { r = x; g = c; b = 0.0; }
-        else if (h < 180.0) { r = 0.0; g = c; b = x; }
-        else if (h < 240.0) { r = 0.0; g = x; b = c; }
-        else if (h < 300.0) { r = x; g = 0.0; b = c; }
-        else { r = c; g = 0.0; b = x; }
-
-        return Color.FromRgb(
-            (byte)Math.Round(Math.Clamp(r + m, 0.0, 1.0) * 255.0),
-            (byte)Math.Round(Math.Clamp(g + m, 0.0, 1.0) * 255.0),
-            (byte)Math.Round(Math.Clamp(b + m, 0.0, 1.0) * 255.0));
     }
 
     private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)

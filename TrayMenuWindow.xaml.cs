@@ -179,27 +179,9 @@ namespace SpotifyDynamicIsland
             double cardWidth = Math.Max(0, ActualWidth - ShadowMarginLeft - ShadowMarginRight);
             double cardHeight = Math.Max(0, ActualHeight - ShadowMarginTop - ShadowMarginBottom);
 
-            // Right-align slightly toward the tray icon and open upward above the taskbar.
-            double cardLeft = cursorX - cardWidth + 16;
-            double cardTop = cursorY - cardHeight - 10;
-
-            // If invoked from inside Windows' hidden-icons tray overflow flyout, anchor
-            // the menu just above the overflow window (when space permits) so the two popups
-            // never overlap and moving onto the menu naturally dismisses the system flyout.
-            if (TryGetVisibleTrayOverflowRect(out RECT overflowPx) &&
-                cursorPx.X >= overflowPx.Left && cursorPx.X <= overflowPx.Right &&
-                cursorPx.Y >= overflowPx.Top && cursorPx.Y <= overflowPx.Bottom)
-            {
-                double overflowTop = overflowPx.Top / scaleY;
-                double overflowRight = overflowPx.Right / scaleX;
-                double aboveOverflowTop = overflowTop - cardHeight - 6;
-
-                if (aboveOverflowTop >= workTop + WorkAreaPadding)
-                {
-                    cardTop = aboveOverflowTop;
-                    cardLeft = overflowRight - cardWidth;
-                }
-            }
+            // Align the menu's bottom-right corner to the top-left of the cursor.
+            double cardLeft = cursorX - cardWidth - 4;
+            double cardTop = cursorY - cardHeight - 4;
 
             // If docked at top (cursor in upper half and no space above), open below the cursor.
             if (cardTop < workTop + WorkAreaPadding && cursorY < (workTop + workBottom) / 2.0)
@@ -541,33 +523,6 @@ namespace SpotifyDynamicIsland
 
         private const uint WM_NULL = 0x0000;
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        private static bool TryGetVisibleTrayOverflowRect(out RECT rect)
-        {
-            // Windows 11 XAML overflow flyout first, then Windows 10 legacy overflow window.
-            nint hwnd = FindWindow("TopLevelWindowForOverflowXamlIsland", null);
-            if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd))
-            {
-                hwnd = FindWindow("NotifyIconOverflowWindow", null);
-            }
-
-            if (hwnd != IntPtr.Zero && IsWindowVisible(hwnd) && GetWindowRect(hwnd, out rect))
-            {
-                return (rect.Right - rect.Left) > 0 && (rect.Bottom - rect.Top) > 0;
-            }
-
-            rect = default;
-            return false;
-        }
-
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool SetForegroundWindow(nint hWnd);
@@ -575,16 +530,5 @@ namespace SpotifyDynamicIsland
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool PostMessage(nint hWnd, uint msg, nint wParam, nint lParam);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern nint FindWindow(string? lpClassName, string? lpWindowName);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool IsWindowVisible(nint hWnd);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
     }
 }

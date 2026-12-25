@@ -27,7 +27,7 @@ public sealed class LyricsService
 {
     private const string BaseUrl = "https://lrclib.net/api/";
     private const string NetEaseBaseUrl = "https://music.163.com/";
-    private const string UserAgent = "SpotifyDynamicIsland/1.2.0";
+    private const string UserAgent = "SpotifyDynamicIsland/1.2.1";
 
     /// <summary>
     /// Browser-like UA for the NetEase fallback. NetEase's nginx edge answers requests from outside China

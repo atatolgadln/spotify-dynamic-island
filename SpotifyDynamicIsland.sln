@@ -5,6 +5,10 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SpotifyDynamicIsland", "SpotifyDynamicIsland.csproj", "{9FBA2765-5282-4A88-83E1-2864288B9AD8}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SpotifyDynamicIsland.Tests", "tests\SpotifyDynamicIsland.Tests\SpotifyDynamicIsland.Tests.csproj", "{F480DAFC-8E81-47F3-A819-082CA8D204E9}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -27,8 +31,23 @@ Global
 		{9FBA2765-5282-4A88-83E1-2864288B9AD8}.Release|x64.Build.0 = Release|Any CPU
 		{9FBA2765-5282-4A88-83E1-2864288B9AD8}.Release|x86.ActiveCfg = Release|Any CPU
 		{9FBA2765-5282-4A88-83E1-2864288B9AD8}.Release|x86.Build.0 = Release|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Debug|x64.Build.0 = Debug|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Debug|x86.Build.0 = Debug|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Release|x64.ActiveCfg = Release|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Release|x64.Build.0 = Release|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Release|x86.ActiveCfg = Release|Any CPU
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{F480DAFC-8E81-47F3-A819-082CA8D204E9} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

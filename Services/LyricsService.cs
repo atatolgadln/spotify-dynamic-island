@@ -947,7 +947,7 @@ public sealed class LyricsService
         return result;
     }
 
-    private static bool TryParseTimestamp(string tag, out TimeSpan timestamp)
+    internal static bool TryParseTimestamp(string tag, out TimeSpan timestamp)
     {
         timestamp = TimeSpan.Zero;
         if (string.IsNullOrEmpty(tag))
@@ -1034,7 +1034,7 @@ public sealed class LyricsService
         return true;
     }
 
-    private static string Normalize(string? value)
+    internal static string Normalize(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -1048,7 +1048,7 @@ public sealed class LyricsService
     private static string CleanAlbum(string album) => StripTitleNoise(album);
 
     /// <summary>Removes common suffix decorations that break exact LRCLIB matches.</summary>
-    private static string StripTitleNoise(string title)
+    internal static string StripTitleNoise(string title)
     {
         if (string.IsNullOrEmpty(title))
         {
@@ -1070,7 +1070,7 @@ public sealed class LyricsService
     }
 
     /// <summary>Removes featured-artist decorations from the artist field.</summary>
-    private static string StripArtistNoise(string artist)
+    internal static string StripArtistNoise(string artist)
     {
         if (string.IsNullOrEmpty(artist))
         {

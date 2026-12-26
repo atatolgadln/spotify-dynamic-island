@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -469,6 +471,20 @@ namespace SpotifyDynamicIsland
         {
             CloseSafe();
             _exitApplication();
+        }
+
+        private void OnOpenLogFolderClick(object sender, RoutedEventArgs e)
+        {
+            CloseSafe();
+            try
+            {
+                Directory.CreateDirectory(Log.LogDirectory);
+                Process.Start("explorer.exe", Log.LogDirectory);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
         }
 
         // ------------------------------------------------------------------

@@ -143,6 +143,7 @@ public sealed class MediaService : IDisposable
         }
         catch
         {
+            Log.Warn("SMTC play/pause failed");
             return false;
         }
     }
@@ -252,6 +253,7 @@ public sealed class MediaService : IDisposable
         }
         catch
         {
+            Log.Warn("Launch Spotify and play failed");
             return false;
         }
         finally
@@ -314,6 +316,7 @@ public sealed class MediaService : IDisposable
         }
         catch
         {
+            Log.Warn("Shuffle toggle failed");
             return false;
         }
     }
@@ -345,6 +348,7 @@ public sealed class MediaService : IDisposable
         }
         catch
         {
+            Log.Warn("Repeat mode cycle failed");
             return false;
         }
     }
@@ -463,6 +467,7 @@ public sealed class MediaService : IDisposable
         }
         catch
         {
+            Log.Warn("Media session enumeration failed");
             return ordered;
         }
 
@@ -757,6 +762,7 @@ public sealed class MediaService : IDisposable
         catch
         {
             // SMTC can throw transiently; keep the last known active session.
+            Log.Warn("SMTC active session refresh failed");
         }
 
         _ = PushCurrentTrackAsync();
@@ -785,6 +791,7 @@ public sealed class MediaService : IDisposable
             }
             catch
             {
+                Log.Warn("Failed to read media sessions");
                 return null;
             }
         }
@@ -1059,6 +1066,7 @@ public sealed class MediaService : IDisposable
         catch
         {
             // Transport controls can throw transiently; ignore and keep last known state.
+            Log.Warn("Failed to read current track from media session");
         }
     }
 

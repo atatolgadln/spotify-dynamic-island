@@ -186,6 +186,7 @@
                                 <Button x:Name="PrevSessionButton"
                                         Width="24" Height="24"
                                         Style="{StaticResource IconButtonStyle}"
+                                        AutomationProperties.Name="Previous session"
                                         Foreground="#B8FFFFFF"
                                         ToolTip="{x:Static services:Strings.TooltipPrevMedia}"
                                         Click="OnPrevSessionClick">
@@ -201,6 +202,7 @@
                                 <Button x:Name="NextSessionButton"
                                         Width="24" Height="24"
                                         Style="{StaticResource IconButtonStyle}"
+                                        AutomationProperties.Name="Next session"
                                         Foreground="#B8FFFFFF"
                                         ToolTip="{x:Static services:Strings.TooltipNextMedia}"
                                         Click="OnNextSessionClick">
@@ -212,6 +214,7 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <ToggleButton x:Name="LyricsToggle"
                                               Style="{StaticResource LyricsToggleButtonStyle}"
+                                              AutomationProperties.Name="Toggle lyrics"
                                               ToolTip="{x:Static services:Strings.TooltipToggleLyrics}"
                                               IsChecked="True"
                                               Click="OnLyricsToggleClick"
@@ -222,6 +225,7 @@
                                 <Button x:Name="HideButton"
                                         Width="26" Height="26"
                                         Style="{StaticResource IconButtonStyle}"
+                                        AutomationProperties.Name="Hide"
                                         ToolTip="{x:Static services:Strings.TooltipHide}"
                                         Foreground="#99FFFFFF"
                                         Click="OnHideClick">
@@ -346,6 +350,7 @@
                                 <Button x:Name="ShuffleButton" Grid.Column="0"
                                         Width="36" Height="36"
                                         Style="{StaticResource IconButtonStyle}"
+                                        AutomationProperties.Name="Shuffle"
                                         Foreground="#80FFFFFF"
                                         ToolTip="{x:Static services:Strings.TooltipShuffle}"
                                         Click="OnShuffleClick">
@@ -362,6 +367,7 @@
                                 <Button x:Name="PrevButton" Grid.Column="1"
                                         Width="40" Height="40"
                                         Style="{StaticResource IconButtonStyle}"
+                                        AutomationProperties.Name="Previous track"
                                         Click="OnPreviousClick">
                                     <Path Style="{StaticResource GlyphPathStyle}" Width="19" Height="15"
                                           Data="M 0,0 L 2.2,0 L 2.2,13 L 0,13 Z M 3.5,6.5 L 15,0 L 15,13 Z" />
@@ -369,12 +375,14 @@
 
                                 <Button x:Name="PlayPauseButton" Grid.Column="2"
                                         Style="{StaticResource PlayPauseButtonStyle}"
+                                        AutomationProperties.Name="Play / pause"
                                         Tag="False"
                                         Click="OnPlayPauseClick" />
 
                                 <Button x:Name="NextButton" Grid.Column="3"
                                         Width="40" Height="40"
                                         Style="{StaticResource IconButtonStyle}"
+                                        AutomationProperties.Name="Next track"
                                         Click="OnNextClick">
                                     <Path Style="{StaticResource GlyphPathStyle}" Width="19" Height="15"
                                           Data="M 0,0 L 11.5,6.5 L 0,13 Z M 13.8,0 L 16,0 L 16,13 L 13.8,13 Z" />
@@ -383,6 +391,7 @@
                                 <Button x:Name="RepeatButton" Grid.Column="4"
                                         Width="36" Height="36"
                                         Style="{StaticResource IconButtonStyle}"
+                                        AutomationProperties.Name="Repeat"
                                         Foreground="#80FFFFFF"
                                         ToolTip="{x:Static services:Strings.TooltipRepeat}"
                                         Click="OnRepeatClick">

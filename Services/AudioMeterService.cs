@@ -421,6 +421,7 @@ public sealed class AudioMeterService : IDisposable
                 return;
             }
 
+            Log.Warn("Loopback capture unavailable; falling back to per-session meter");
             ReleaseSessionMeter();
             lock (_gate)
             {
@@ -964,6 +965,7 @@ public sealed class AudioMeterService : IDisposable
         }
         catch
         {
+            Log.Warn($"Process loopback activation failed for PID {pid}");
             MarkLoopbackFailed(pid);
             return false;
         }

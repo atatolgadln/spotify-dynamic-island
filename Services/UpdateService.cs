@@ -74,6 +74,7 @@ public sealed class UpdateService : IDisposable
         {
             // Never let update infrastructure initialization crash the app (e.g. portable/unpacked runs).
             System.Diagnostics.Debug.WriteLine(ex);
+            Log.Warn("Update manager initialization failed");
             _updateManager = null;
             IsInstalled = false;
         }
@@ -131,6 +132,7 @@ public sealed class UpdateService : IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine(ex);
+            Log.Warn("Update background poll failed");
         }
     }
 
@@ -213,6 +215,7 @@ public sealed class UpdateService : IDisposable
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine(ex);
+            Log.Warn("Update check failed");
             SetIdleState(userInitiated ? UpdateStatus.Error : UpdateStatus.Idle);
         }
         finally

@@ -29,7 +29,7 @@ Most Windows Dynamic Island clones wrap **Electron / Chromium**, burn 250–500 
 | **Audio Reactivity** | **True per-app Process Loopback + 1024-pt FFT** (isolates Spotify/app audio from Discord, games & notifications) | Fake sine animation or global system peak |
 | **Idle / Paused CPU** | **~0.0%** (capture thread & timers sleep automatically) | Constant background polling |
 | **Spotify Setup** | **Zero config** (Windows SMTC — no API key, no login, no `sp_dc` cookie) | OAuth / developer app / cookies |
-| **Synced Lyrics** | Free [LRCLIB](https://lrclib.net/) with smart fallback + local disk cache | Paid, broken, or Spotify-only |
+| **Synced Lyrics** | [LRCLIB](https://lrclib.net/) primary with [NetEase Cloud Music](https://music.163.com/) fallback + local disk cache (`%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`) | Paid, broken, or Spotify-only |
 | **Updates** | Seamless **Velopack** delta auto-updates | Manual re-downloads |
 
 ---
@@ -39,7 +39,7 @@ Most Windows Dynamic Island clones wrap **Electron / Chromium**, burn 250–500 
 - **3-Layer Luminous Aurora Wave (Expanded + Collapsed):** Custom 60fps WPF `WavySeekBar` and `MiniWaveEqualizer` rendered with an HSL-derived 3-layer aurora palette (`deep`, `+22° warm`, `+8° highlight`) and a circular ring thumb.
 - **Real Per-App Process Loopback + Pure C# FFT:** Uses Windows 10 21H1+ / Windows 11 `ActivateAudioInterfaceAsync` (`VAD\Process_Loopback`) with an in-place 1024-sample Radix-2 FFT — no external audio libraries. Splits **Bass (kick)**, **Mid (vocals)**, **High (shimmer)**, and **BeatPunch** with dynamic headroom so quiet parts stay visible and loud choruses never pin flat at the ceiling. Automatically falls back to per-session meter → global meter if unsupported.
 - **Multi-Media Session Switcher:** Works with **Spotify** (Win32 & Microsoft Store) plus browsers and system media players. Switch active sessions with mouse-wheel scroll or header arrows with One UI slide/scale transitions, with Spotify-first auto-priority.
-- **Synced Line-by-Line Lyrics:** Pulls timestamped LRC lyrics from [LRCLIB](https://lrclib.net/) and caches them locally (`%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`), including adjustable sync offset (`-500ms .. +500ms`).
+- **Synced Line-by-Line Lyrics:** Pulls timestamped LRC lyrics from [LRCLIB](https://lrclib.net/) (primary) with [NetEase Cloud Music](https://music.163.com/) fallback, cached locally (`%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`), including adjustable sync offset (`-500ms .. +500ms`).
 - **One-Click Launch Spotify Minimized:** Clicking Play while idle launches Spotify minimized in the background and starts playback automatically.
 - **Game & Fullscreen Safe:** Uses `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` so hovering or clicking never steals focus from games or active windows.
 - **Top-Edge Auto-Peek & Fluent Tray Menu:** Hide with `✕`, `Alt + D`, or tray click; brush the top-center monitor edge to peek, click to pin. Right-click the tray icon for **Spotify-only vs All Media**, **Collapsed Lyrics**, **Auto-Hide When Paused**, **Monitor Selection**, and **Start with Windows**.
@@ -85,7 +85,7 @@ dotnet publish SpotifyDynamicIsland.csproj -c Release -r win-x64 --self-containe
 
 ## Disclaimer
 
-Independent open-source project — **not affiliated with, endorsed by, or associated with Spotify AB, Apple Inc., or Samsung Electronics Co., Ltd.** Lyrics are fetched dynamically from the open-source [LRCLIB](https://lrclib.net/) API and are not bundled.
+Independent open-source project — **not affiliated with, endorsed by, or associated with Spotify AB, Apple Inc., or Samsung Electronics Co., Ltd.** Lyrics are fetched dynamically from the open-source [LRCLIB](https://lrclib.net/) API (primary) with [NetEase Cloud Music](https://music.163.com/) fallback, cached locally (`%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`); none are bundled.
 
 ## License
 

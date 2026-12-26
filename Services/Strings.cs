@@ -49,4 +49,7 @@ public static class Strings
     public static string AppUpToDate => IsTurkish ? "Uygulama Güncel" : "Up to Date";
     public static string NotInstalledVersion => IsTurkish ? "Kurulu sürüm değil" : "Portable build";
     public static string UpdateCheckFailed => IsTurkish ? "Güncelleme kontrol edilemedi" : "Update check failed";
+
+    // TrayMenuWindow — log folder
+    public static string OpenLogFolder => IsTurkish ? "Log klasörünü aç" : "Open log folder";
 }

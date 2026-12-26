@@ -166,6 +166,7 @@
                 <!-- 1. Göster / Gizle -->
                 <Button x:Name="ToggleVisibilityButton"
                         Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Show / hide"
                         Click="OnToggleVisibilityClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -207,6 +208,7 @@
 
                 <!-- 3. Sadece Spotify -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Spotify only"
                         Click="OnSpotifyOnlyClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -241,6 +243,7 @@
 
                 <!-- 4. Küçük Modda Şarkı Sözü -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Lyrics in collapsed mode"
                         Click="OnLyricsCollapsedClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -275,6 +278,7 @@
 
                 <!-- 5. Duraklatınca Otomatik Gizle -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Auto-hide when paused"
                         Click="OnAutoHidePausedClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -309,6 +313,7 @@
 
                 <!-- 6. Windows ile Başlat -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Start with Windows"
                         Click="OnStartWithWindowsClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -395,6 +400,7 @@
                 <!-- 11. Güncelleme -->
                 <Button x:Name="UpdateButton"
                         Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Check for updates"
                         Click="OnUpdateClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -437,9 +443,39 @@
                 <!-- 12. Divider -->
                 <Border Height="1" Background="#16FFFFFF" Margin="6,4" />
 
-                <!-- 13. Çıkış -->
+                <!-- 13. Log klasörünü aç / Open log folder -->
+                <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Open log folder"
+                        Click="OnOpenLogFolderClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   FontFamily="{StaticResource FluentIconFont}"
+                                   FontSize="14"
+                                   Foreground="#E4E4EC"
+                                   Text="&#xE8B8;"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="13"
+                                   Foreground="#F3F3F5"
+                                   Text="{x:Static services:Strings.OpenLogFolder}"
+                                   Margin="8,0,8,0"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                </Button>
+
+                <!-- 14. Divider -->
+                <Border Height="1" Background="#16FFFFFF" Margin="6,4" />
+
+                <!-- 15. Çıkış -->
                 <Button x:Name="ExitButton"
                         Style="{StaticResource DangerMenuRowButtonStyle}"
+                        AutomationProperties.Name="Exit"
                         Click="OnExitClick">
                     <Grid>
                         <Grid.ColumnDefinitions>

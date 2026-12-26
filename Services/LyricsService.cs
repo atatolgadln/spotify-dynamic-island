@@ -210,6 +210,7 @@ public sealed class LyricsService
         }
         catch
         {
+            Log.Warn($"Lyrics lookup failed: {artist} - {title}");
             return EmptyResult;
         }
 
@@ -323,6 +324,7 @@ public sealed class LyricsService
             return netEaseResult;
         }
 
+        Log.Warn($"Lyrics not found: {searchArtist} - {searchTitle}");
         return EmptyResult;
     }
 
@@ -379,6 +381,7 @@ public sealed class LyricsService
         }
         catch
         {
+            Log.Warn("LRCLIB lookup failed");
             return null;
         }
     }
@@ -437,6 +440,7 @@ public sealed class LyricsService
         }
         catch
         {
+            Log.Warn("LRCLIB search failed");
             return null;
         }
     }
@@ -507,6 +511,7 @@ public sealed class LyricsService
         }
         catch
         {
+            Log.Warn("LRCLIB free-text search failed");
             return null;
         }
     }
@@ -625,6 +630,7 @@ public sealed class LyricsService
         }
         catch
         {
+            Log.Warn("NetEase lyrics fallback failed");
             return null;
         }
     }

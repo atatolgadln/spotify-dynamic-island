@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -59,7 +60,13 @@ namespace SpotifyDynamicIsland
             // WPF and WinForms share this thread; make sure WinForms never
             // installs its own synchronization context or message loop.
             WinForms.Application.EnableVisualStyles();
+
+            var version = Assembly.GetExecutingAssembly().GetName().Version;
+            Log.Info($"Spotify Dynamic Island v{version} starting");
+
             DispatcherUnhandledException += OnDispatcherUnhandledException;
+            AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
+            TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
             if (!AcquireSingleInstance())
             {
@@ -362,8 +369,19 @@ namespace SpotifyDynamicIsland
         private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
         {
             // A tray utility must survive transient UI / COM failures.
+            Log.Error("Dispatcher unhandled exception", e.Exception);
             System.Diagnostics.Debug.WriteLine(e.Exception);
             e.Handled = true;
+        }
+
+        private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            Log.Error("Unhandled exception", e.ExceptionObject as Exception);
+        }
+
+        private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            Log.Error("Unobserved task exception", e.Exception);
         }
 
         private void DisposeTrayResources()
@@ -521,6 +539,8 @@ namespace SpotifyDynamicIsland
 
         protected override void OnExit(ExitEventArgs e)
         {
+            Log.Info("Spotify Dynamic Island shutting down");
+
             DispatcherUnhandledException -= OnDispatcherUnhandledException;
 
             DisposeTrayResources();

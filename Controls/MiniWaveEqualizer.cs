@@ -12,17 +12,20 @@ namespace SpotifyDynamicIsland.Controls;
 /// deep/warm(+22)/highlight(+8) vertical gradient layers under a smooth arch + SmoothStep
 /// envelope pinched at both ends, 3 layered aurora swells drifting at different speeds/phases,
 /// a solid vivid played pill along the bottom baseline drawn over the wave foot, NO hard crest
-/// stroke pen, a dynamically re-timed DispatcherTimer (30/60/120 FPS via TargetFps, with
-/// frame-rate independent phase and smoothing), and a smooth energy collapse to a flat pill on pause.
+/// stroke pen, a 16ms (60fps) DispatcherTimer, and a smooth energy collapse to a flat pill on pause.
 /// Designed for ~24x14 DIPs with 1-2 smooth aurora hills.
 /// </summary>
 public sealed class MiniWaveEqualizer : FrameworkElement
 {
-    // Scaled constants for a ~30x16 DIP strip.
-    private const double TrackHeight = 2.2;
-    private const double TrackRadius = TrackHeight * 0.5;
-    private const double MaxWaveHeight = 15.0;
+    // Compact geometry for the ~24x14 DIP mini strip.
+    private const double PadX = 1.0;
+    private const double BottomInset = 1.4;
+    private const double TrackRadius = 1.15;
+    private const double TrackHeight = TrackRadius * 2.0;
+    private const double MaxWaveHeight = 9.8;
     private const double WaveSampleStep = 1.0;
+    private const double MinCrestY = 1.0;
+    private const double WaveAmpThreshold = 0.22;
     private const int HistorySize = 32;
 
     private static readonly Brush DefaultAccentBrush = AuroraWaveEngine.CreateFrozenBrush(255, 0x1D, 0xB9, 0x54);
@@ -43,37 +46,13 @@ public sealed class MiniWaveEqualizer : FrameworkElement
             FrameworkPropertyMetadataOptions.AffectsRender,
             OnAccentBrushChanged));
 
-    public static readonly DependencyProperty PaletteProperty = DependencyProperty.Register(
-        nameof(Palette),
-        typeof(AuroraPalette),
-        typeof(MiniWaveEqualizer),
-        new FrameworkPropertyMetadata(
-            AuroraPalette.Default,
-            FrameworkPropertyMetadataOptions.AffectsRender,
-            OnPaletteChanged));
-
-    /// <summary>
-    /// Target animation frame rate. Set by <see cref="Services.PerformanceService"/> based on
-    /// power source and GPU capability. Defaults to 60 FPS.
-    /// </summary>
-    public static readonly DependencyProperty TargetFpsProperty = DependencyProperty.Register(
-        nameof(TargetFps),
-        typeof(int),
-        typeof(MiniWaveEqualizer),
-        new FrameworkPropertyMetadata(
-            AuroraWaveEngine.DefaultFps,
-            FrameworkPropertyMetadataOptions.None,
-            OnTargetFpsChanged,
-            CoerceTargetFps));
-
     private readonly DispatcherTimer _timer;
     private readonly AuroraWaveEngine _waveEngine = new(
         historySize: HistorySize,
         waveSampleStep: WaveSampleStep,
-        archExponent: 0.90,
-        historyBase: 0.62,
-        historyWeight: 0.38);
-
+        archExponent: 0.95,
+        historyBase: 0.60,
+        historyWeight: 0.40);
 
     // Aurora palette / brushes derived from AccentBrush
     private Brush _waveLayer1Brush;
@@ -81,18 +60,30 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     private Brush _waveLayer3Brush;
     private Brush _playedBaseBrush;
 
+    // Compatibility shim: callers may assign an AuroraPalette; it only rebinds the brushes.
+    public AuroraPalette Palette
+    {
+        get => AuroraPalette.Default;
+        set
+        {
+            (_waveLayer1Brush, _waveLayer2Brush, _waveLayer3Brush, _playedBaseBrush) =
+                value.CreateWaveBrushes();
+            InvalidateVisual();
+        }
+    }
+
     public MiniWaveEqualizer()
     {
         SnapsToDevicePixels = false;
-        Width = 30;
-        Height = 16;
+        Width = 24;
+        Height = 14;
 
         (_waveLayer1Brush, _waveLayer2Brush, _waveLayer3Brush, _playedBaseBrush) =
             AuroraPalette.Default.CreateWaveBrushes();
 
         _timer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = AuroraWaveEngine.FpsToInterval(AuroraWaveEngine.DefaultFps)
+            Interval = TimeSpan.FromMilliseconds(16)
         };
         _timer.Tick += OnTimerTick;
 
@@ -106,37 +97,17 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         set => SetValue(IsPlayingProperty, value);
     }
 
-    /// <summary>
-    /// Target animation frame rate (clamped 12..240, default 60).
-    /// Changing it re-times the DispatcherTimer without resetting animation phase.
-    /// </summary>
-    public int TargetFps
-    {
-        get => (int)GetValue(TargetFpsProperty);
-        set => SetValue(TargetFpsProperty, value);
-    }
-
-    private static object CoerceTargetFps(DependencyObject d, object baseValue)
-    {
-        return AuroraWaveEngine.CoerceFps((int)baseValue);
-    }
-
-    private static void OnTargetFpsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-    {
-        var eq = (MiniWaveEqualizer)d;
-        eq._timer.Interval = AuroraWaveEngine.FpsToInterval((int)e.NewValue);
-    }
-
     public Brush AccentBrush
     {
         get => (Brush)GetValue(AccentBrushProperty);
         set => SetValue(AccentBrushProperty, value);
     }
 
-    public AuroraPalette Palette
+    // Compatibility shim: the timer stays pinned to the 16ms (60fps) standard.
+    public int TargetFps
     {
-        get => (AuroraPalette)GetValue(PaletteProperty);
-        set => SetValue(PaletteProperty, value);
+        get => AuroraWaveEngine.DefaultFps;
+        set { }
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -153,18 +124,21 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         // Transparent hit-test surface covering the whole strip.
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, width, height));
 
-        // Scaled layout for ~24x14 DIPs.
-        double baselineTopY = Math.Max(TrackRadius, height - 2.6);
-        double padX = 1.0;
-        double startX = padX;
-        double endX = Math.Max(startX + 1.0, width - padX);
+        // Baseline pill tucked to the bottom of the ~24x14 DIP strip.
+        double baselineBottomY = Math.Max(TrackHeight, height - BottomInset);
+        double baselineTopY = baselineBottomY - TrackHeight;
+
+        double startX = PadX;
+        double endX = Math.Max(startX + 1.0, width - PadX);
         double playedLen = endX - startX;
 
-        double waveAmp = Math.Clamp(_waveEngine.Energy, 0.0, 1.0) * MaxWaveHeight;
+        // Reserve headroom so crests never clip the top edge on tiny controls.
+        double maxWaveAmp = Math.Max(0.0, Math.Min(MaxWaveHeight, baselineTopY - MinCrestY));
+        double waveAmp = Math.Clamp(_waveEngine.Energy, 0.0, 1.0) * maxWaveAmp;
 
-        if (waveAmp > 0.35)
+        if (waveAmp > WaveAmpThreshold && playedLen > 1.0)
         {
-            DrawAuroraLayers(dc, startX, endX, playedLen, baselineTopY, waveAmp);
+            DrawAuroraLayers(dc, startX, endX, playedLen, baselineTopY, waveAmp, maxWaveAmp);
         }
 
         // Solid vivid played base pill on the baseline (drawn over the wave foot for a crisp floor).
@@ -177,29 +151,35 @@ public sealed class MiniWaveEqualizer : FrameworkElement
     }
 
     private void DrawAuroraLayers(
-        DrawingContext dc, double x0, double x1, double len, double baselineTopY, double waveAmp)
+        DrawingContext dc,
+        double x0,
+        double x1,
+        double len,
+        double baselineTopY,
+        double waveAmp,
+        double maxWaveAmp)
     {
-        double baseAmp = Math.Clamp(waveAmp, 0.0, MaxWaveHeight);
+        double baseAmp = Math.Clamp(waveAmp, 0.0, maxWaveAmp);
 
         // Layer 1 (back, deep): driven by Bass + BeatPunch.
-        double ampBack = baseAmp * Math.Clamp(0.68 + (0.68 * _waveEngine.DriveBack), 0.0, 1.35);
+        double ampBack = baseAmp * Math.Clamp(0.62 + (0.68 * _waveEngine.DriveBack), 0.0, 1.30);
         StreamGeometry back = _waveEngine.BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampBack,
-            phaseOffset: 0.0, phaseSpeed: 0.65, cyclesA: 1.10, cyclesB: 1.80, swellBias: 0.20);
+            phaseOffset: 0.0, phaseSpeed: 0.65, cyclesA: 0.55, cyclesB: 0.95, swellBias: 0.20);
         dc.DrawGeometry(_waveLayer1Brush, null, back);
 
         // Layer 2 (mid, warm): driven by Mid + Level.
-        double ampMid = baseAmp * Math.Clamp(0.58 + (0.62 * _waveEngine.DriveMid), 0.0, 1.20);
+        double ampMid = baseAmp * Math.Clamp(0.52 + (0.62 * _waveEngine.DriveMid), 0.0, 1.15);
         StreamGeometry mid = _waveEngine.BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampMid,
-            phaseOffset: 1.75, phaseSpeed: 0.95, cyclesA: 1.50, cyclesB: 2.25, swellBias: 0.35);
+            phaseOffset: 1.75, phaseSpeed: 0.95, cyclesA: 0.75, cyclesB: 1.15, swellBias: 0.35);
         dc.DrawGeometry(_waveLayer2Brush, null, mid);
 
         // Layer 3 (front, highlight): driven by High + BeatPunch.
-        double ampFront = baseAmp * Math.Clamp(0.46 + (0.58 * _waveEngine.DriveFront), 0.0, 1.05);
+        double ampFront = baseAmp * Math.Clamp(0.40 + (0.58 * _waveEngine.DriveFront), 0.0, 1.00);
         StreamGeometry front = _waveEngine.BuildAuroraGeometry(
             x0, x1, len, baselineTopY, ampFront,
-            phaseOffset: 3.35, phaseSpeed: 1.30, cyclesA: 1.80, cyclesB: 2.60, swellBias: 0.50);
+            phaseOffset: 3.35, phaseSpeed: 1.30, cyclesA: 0.90, cyclesB: 1.35, swellBias: 0.50);
         dc.DrawGeometry(_waveLayer3Brush, null, front);
     }
 
@@ -263,7 +243,7 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         }
         else if (!_timer.IsEnabled)
         {
-            // Keep animating the smooth collapse back to a flat baseline after pausing.
+            // Keep animating the smooth collapse back to a flat pill after pausing.
             _waveEngine.ResetClock();
             _timer.Start();
         }
@@ -279,15 +259,6 @@ public sealed class MiniWaveEqualizer : FrameworkElement
         var eq = (MiniWaveEqualizer)d;
         Brush brush = (e.NewValue as Brush) ?? DefaultAccentBrush;
         AuroraPalette palette = AuroraPalette.FromSingleAccent(AuroraWaveEngine.ResolveColor(brush, DefaultAccentColor));
-        (eq._waveLayer1Brush, eq._waveLayer2Brush, eq._waveLayer3Brush, eq._playedBaseBrush) =
-            palette.CreateWaveBrushes();
-        eq.InvalidateVisual();
-    }
-
-    private static void OnPaletteChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-    {
-        var eq = (MiniWaveEqualizer)d;
-        AuroraPalette palette = (AuroraPalette)e.NewValue;
         (eq._waveLayer1Brush, eq._waveLayer2Brush, eq._waveLayer3Brush, eq._playedBaseBrush) =
             palette.CreateWaveBrushes();
         eq.InvalidateVisual();

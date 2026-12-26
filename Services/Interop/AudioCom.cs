@@ -21,6 +21,7 @@ internal static partial class AudioCom
     public static readonly Guid IID_IAudioClient = new("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
     public static readonly Guid CLSID_MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
     public static readonly Guid IID_IAudioSessionManager2 = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
+    public static readonly Guid IID_ISimpleAudioVolume = new("87CE5498-68D6-44E5-9215-6DA473886045");
 
     public const uint CLSCTX_ALL = 0x17;
     public const int DEVICE_STATE_ACTIVE = 0x00000001;
@@ -210,6 +211,17 @@ internal static partial class AudioCom
         [PreserveSig] int GetProcessId(out int processId);
         [PreserveSig] int IsSystemSoundsSession();
         [PreserveSig] int SetDuckingPreference(bool optOut);
+    }
+
+    [ComImport]
+    [Guid("87CE5498-68D6-44E5-9215-6DA473886045")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface ISimpleAudioVolume
+    {
+        [PreserveSig] int SetMasterVolume(float fLevel, ref Guid pguidEventContext);
+        [PreserveSig] int GetMasterVolume(out float pfLevel);
+        [PreserveSig] int SetMute(bool bMute, ref Guid pguidEventContext);
+        [PreserveSig] int GetMute(out bool pbMute);
     }
 
     [ComImport]

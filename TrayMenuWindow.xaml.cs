@@ -54,6 +54,9 @@ namespace SpotifyDynamicIsland
         private bool _isClosing;
         private bool _isUpdateRestarting;
 
+        // Hotkey capture mode state.
+        private bool _isCapturingHotkey;
+
         public TrayMenuWindow(
             AppSettings settings,
             SettingsService settingsService,
@@ -116,6 +119,10 @@ namespace SpotifyDynamicIsland
             RefreshOffsetPills();
             RebuildMonitorPills();
             RefreshUpdateRow();
+            RefreshHotkeyRow();
+            RefreshPillSizeRow();
+            RefreshPillOpacityRow();
+            RefreshNetEaseFallbackRow();
 
             Drawing.Point cursorPx = WinForms.Cursor.Position;
             WinForms.Screen screen = WinForms.Screen.FromPoint(cursorPx);
@@ -310,6 +317,54 @@ namespace SpotifyDynamicIsland
             }
         }
 
+        private void RefreshHotkeyRow()
+        {
+            if (_isCapturingHotkey)
+            {
+                HotkeyText.Text = Strings.HotkeyPressKeys;
+                HotkeyBadge.Text = string.Empty;
+                return;
+            }
+
+            string current = _settings.Hotkey;
+            HotkeyText.Text = current;
+            HotkeyBadge.Text = string.Empty;
+
+            // Validate the current hotkey; show a small hint when it cannot be parsed.
+            if (!HotkeyParser.TryParse(current, out _, out _, out _))
+            {
+                HotkeyBadge.Text = Strings.HotkeyInvalid;
+            }
+        }
+
+        private void RefreshPillSizeRow()
+        {
+            string sizeLabel = _settings.PillScale switch
+            {
+                <= 0.85 => Strings.PillSizeSmall,
+                >= 1.15 => Strings.PillSizeLarge,
+                _ => Strings.PillSizeNormal,
+            };
+
+            PillSizeText.Text = $"{Strings.PillSize}: {sizeLabel}";
+            PillSizeBadge.Text = sizeLabel;
+        }
+
+        private void RefreshPillOpacityRow()
+        {
+            int percent = (int)Math.Round(_settings.PillOpacity * 100.0);
+            percent = Math.Clamp(percent, 70, 100);
+
+            PillOpacityText.Text = $"{Strings.PillOpacityLabel}: {Strings.PillOpacityPercent(percent)}";
+            PillOpacityBadge.Text = Strings.PillOpacityPercent(percent);
+        }
+
+        private void RefreshNetEaseFallbackRow()
+        {
+            NetEaseFallbackText.Text = Strings.UseNetEaseFallback;
+            NetEaseFallbackCheck.Visibility = _settings.UseNetEaseFallback ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         private void RefreshMonitorPills()
         {
             foreach ((int monitorIndex, Button button) in _monitorButtons)
@@ -418,6 +473,56 @@ namespace SpotifyDynamicIsland
             RefreshCheckmarks();
         }
 
+        private void OnHotkeyClick(object sender, RoutedEventArgs e)
+        {
+            // Toggle capture mode: the row shows "Press keys..." and the next modifier+key
+            // combination is captured. Esc cancels. Clicking outside still dismisses the menu.
+            _isCapturingHotkey = !_isCapturingHotkey;
+            RefreshHotkeyRow();
+        }
+
+        private void OnPillSizeClick(object sender, RoutedEventArgs e)
+        {
+            double next = _settings.PillScale switch
+            {
+                <= 0.85 => 1.0,
+                >= 1.15 => 0.85,
+                _ => 1.15,
+            };
+
+            _settings.PillScale = next;
+            _settingsService.Save(_settings);
+            _refreshMainWindow();
+            RefreshPillSizeRow();
+        }
+
+        private void OnPillOpacityClick(object sender, RoutedEventArgs e)
+        {
+            int percent = (int)Math.Round(_settings.PillOpacity * 100.0);
+            percent = Math.Clamp(percent, 70, 100);
+
+            int next = percent switch
+            {
+                100 => 90,
+                90 => 80,
+                80 => 70,
+                _ => 100,
+            };
+
+            _settings.PillOpacity = next / 100.0;
+            _settingsService.Save(_settings);
+            _refreshMainWindow();
+            RefreshPillOpacityRow();
+        }
+
+        private void OnNetEaseFallbackClick(object sender, RoutedEventArgs e)
+        {
+            _settings.UseNetEaseFallback = !_settings.UseNetEaseFallback;
+            _settingsService.Save(_settings);
+            _refreshMainWindow();
+            RefreshNetEaseFallbackRow();
+        }
+
         private void OnUpdateClick(object sender, RoutedEventArgs e)
         {
             UpdateStatus status = _updateService.Status;
@@ -493,6 +598,12 @@ namespace SpotifyDynamicIsland
 
         private void OnWindowDeactivated(object? sender, EventArgs e)
         {
+            if (_isCapturingHotkey)
+            {
+                // Keep the menu open while the user is capturing a hotkey combination.
+                return;
+            }
+
             if (!_isPositioning)
             {
                 CloseSafe();
@@ -502,17 +613,106 @@ namespace SpotifyDynamicIsland
         private void OnWindowClosed(object? sender, EventArgs e)
         {
             UninstallOutsideClickHook();
+            _isCapturingHotkey = false;
             _updateService.StateChanged -= OnUpdateServiceStateChanged;
             Closed -= OnWindowClosed;
         }
 
         private void OnWindowKeyDown(object sender, KeyEventArgs e)
         {
+            if (_isCapturingHotkey)
+            {
+                e.Handled = true;
+
+                if (e.Key == Key.Escape)
+                {
+                    _isCapturingHotkey = false;
+                    RefreshHotkeyRow();
+                    CloseSafe();
+                    return;
+                }
+
+                string? captured = BuildHotkeyString(e);
+                if (captured is not null &&
+                    HotkeyParser.TryParse(captured, out uint modifiers, out uint vk, out string normalized))
+                {
+                    _settings.Hotkey = normalized;
+                    _settingsService.Save(_settings);
+                    _refreshMainWindow(); // Reloads settings and re-registers the hotkey live.
+                    _isCapturingHotkey = false;
+                    RefreshHotkeyRow();
+                    CloseSafe();
+                }
+
+                return;
+            }
+
             if (e.Key == Key.Escape)
             {
                 e.Handled = true;
                 CloseSafe();
             }
+        }
+
+        private static string? BuildHotkeyString(KeyEventArgs e)
+        {
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+            var modifiers = new List<string>();
+            if ((Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt)
+            {
+                modifiers.Add("Alt");
+            }
+
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                modifiers.Add("Ctrl");
+            }
+
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+            {
+                modifiers.Add("Shift");
+            }
+
+            if ((Keyboard.Modifiers & ModifierKeys.Windows) == ModifierKeys.Windows)
+            {
+                modifiers.Add("Win");
+            }
+
+            string? keyToken = KeyToToken(key);
+            if (string.IsNullOrEmpty(keyToken))
+            {
+                return null; // Waiting for a real (non-modifier) key.
+            }
+
+            modifiers.Add(keyToken);
+            return string.Join("+", modifiers);
+        }
+
+        private static string? KeyToToken(Key key)
+        {
+            return key switch
+            {
+                Key.Escape => "Esc",
+                Key.Return or Key.Enter => "Enter",
+                Key.Tab => "Tab",
+                Key.Back => "Backspace",
+                Key.Delete => "Delete",
+                Key.Insert => "Insert",
+                Key.Home => "Home",
+                Key.End => "End",
+                Key.PageUp => "PageUp",
+                Key.PageDown => "PageDown",
+                Key.Left => "Left",
+                Key.Right => "Right",
+                Key.Up => "Up",
+                Key.Down => "Down",
+                Key.Space => "Space",
+                >= Key.A and <= Key.Z => key.ToString(),
+                >= Key.D0 and <= Key.D9 => key.ToString().Substring(1),
+                >= Key.F1 and <= Key.F24 => key.ToString(),
+                _ => null,
+            };
         }
 
         private void CloseSafe()

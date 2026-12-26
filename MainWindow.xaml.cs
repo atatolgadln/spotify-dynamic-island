@@ -80,8 +80,20 @@ public partial class MainWindow : Window
     private readonly MediaService _mediaService;
     private readonly LyricsService _lyricsService;
     private readonly SettingsService _settingsService;
+    private readonly VolumeService _volumeService;
     private readonly PerformanceService _performanceService;
     private AppSettings _settings;
+
+    // ---- Pill scale / opacity ------------------------------------------------
+    private double _pillScale = 1.0;
+    private double _pillOpacity = 1.0;
+
+    // Last hotkey string successfully registered via RegisterOrUpdateHotkey. Used to
+    // restore the previous combination when a newly requested hotkey conflicts.
+    private string? _lastRegisteredHotkey;
+
+    // ---- Volume HUD ----------------------------------------------------------
+    private DispatcherTimer? _volumeHudTimer;
 
     // ---- State ----------------------------------------------------------
     private TrackInfo? _track;
@@ -132,6 +144,12 @@ public partial class MainWindow : Window
         _settingsService = settingsService;
         _settings = settingsService.Load();
         _lyricsEnabledForView = _settings.ShowLyricsInExpanded;
+        _pillScale = Math.Clamp(_settings.PillScale, 0.5, 2.0);
+        _pillOpacity = Math.Clamp(_settings.PillOpacity, 0.70, 1.0);
+
+        // Per-session volume control (Ctrl+mouse wheel over the pill).
+        _volumeService = new VolumeService();
+        _volumeService.VolumeChanged += OnVolumeServiceVolumeChanged;
 
         // Device- and battery-aware target FPS for the audio-reactive controls.
         _performanceService = new PerformanceService();
@@ -179,7 +197,121 @@ public partial class MainWindow : Window
         if (PresentationSource.FromVisual(this) is HwndSource source)
         {
             source.AddHook(WndProc);
-            WindowInterop.RegisterToggleHotkey(this);
+        }
+
+        ApplyPillScaleAndOpacity();
+    }
+
+    /// <summary>
+    /// Registers the global show/hide hotkey from <see cref="AppSettings.Hotkey"/>, unregistering any
+    /// previously registered hotkey first. If registration fails (conflict) logs a warning and keeps
+    /// the previous working hotkey instead of crashing.
+    /// </summary>
+    public void RegisterOrUpdateHotkey()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        string requested = _settings.Hotkey;
+        if (!HotkeyParser.TryParse(requested, out uint modifiers, out uint vk, out string normalized))
+        {
+            Log.Warn($"Invalid global hotkey '{requested}'; keeping previous.");
+            return;
+        }
+
+        // Unregister the previously registered hotkey (by id) so we can re-register with the new combo.
+        string? previous = _lastRegisteredHotkey;
+        WindowInterop.UnregisterToggleHotkey(this);
+
+        if (!WindowInterop.RegisterToggleHotkey(this, modifiers, vk))
+        {
+            // Registration failed (e.g. conflict with another app). Log and restore the
+            // previously working hotkey instead of leaving nothing registered.
+            Log.Warn($"Failed to register global hotkey '{normalized}' (conflict); restoring previous.");
+            if (previous is not null &&
+                HotkeyParser.TryParse(previous, out uint previousModifiers, out uint previousVk, out string _) &&
+                WindowInterop.RegisterToggleHotkey(this, previousModifiers, previousVk))
+            {
+                _settings.Hotkey = previous;
+                _settingsService.Save(_settings);
+            }
+
+            _lastRegisteredHotkey = previous;
+            return;
+        }
+
+        _lastRegisteredHotkey = requested;
+    }
+
+    /// <summary>
+    /// Applies <see cref="AppSettings.PillScale"/> (via ScaleTransform, pivoted at the pill's top-center so
+    /// top-center positioning/centering is preserved) and <see cref="AppSettings.PillOpacity"/> to the pill.
+    /// </summary>
+    private void ApplyPillScaleAndOpacity()
+    {
+        if (_isDisposed || PillScaleTransform is null)
+        {
+            return;
+        }
+
+        double scale = Math.Clamp(_pillScale, 0.5, 2.0);
+        PillScaleTransform.ScaleX = scale;
+        PillScaleTransform.ScaleY = scale;
+
+        if (Pill is not null)
+        {
+            Pill.Opacity = Math.Clamp(_pillOpacity, 0.70, 1.0);
+        }
+    }
+
+    private void OnVolumeServiceVolumeChanged(int percent)
+    {
+        ShowVolumeHud(percent);
+    }
+
+    private void ShowVolumeHud(int percent)
+    {
+        if (_isDisposed || VolumeHud is null)
+        {
+            return;
+        }
+
+        // Cancel any pending hide.
+        if (_volumeHudTimer is not null)
+        {
+            _volumeHudTimer.Stop();
+            _volumeHudTimer.Tick -= OnVolumeHudTimerTick;
+        }
+
+        VolumeHud.Text = Strings.VolumePercent(percent);
+        VolumeHud.Visibility = Visibility.Visible;
+        VolumeHud.BeginAnimation(OpacityProperty, null);
+        VolumeHud.Opacity = 1.0;
+
+        var timer = new DispatcherTimer(DispatcherPriority.Input, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(1200),
+        };
+        timer.Tick += OnVolumeHudTimerTick;
+        _volumeHudTimer = timer;
+        timer.Start();
+    }
+
+    private void OnVolumeHudTimerTick(object? sender, EventArgs e)
+    {
+        if (_volumeHudTimer is not null)
+        {
+            _volumeHudTimer.Stop();
+            _volumeHudTimer.Tick -= OnVolumeHudTimerTick;
+            _volumeHudTimer = null;
+        }
+
+        if (VolumeHud is not null && !_isDisposed)
+        {
+            var fade = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(200));
+            VolumeHud.BeginAnimation(OpacityProperty, fade);
         }
     }
 
@@ -232,6 +364,7 @@ public partial class MainWindow : Window
         CancelLyricsRequest();
         DisposePerformanceService();
         AudioMeterService.Shared.Dispose();
+        _volumeService.Dispose();
 
         try
         {
@@ -265,6 +398,7 @@ public partial class MainWindow : Window
         CancelLyricsRequest();
         DisposePerformanceService();
         AudioMeterService.Shared.Dispose();
+        _volumeService.Dispose();
 
         try
         {
@@ -348,7 +482,11 @@ public partial class MainWindow : Window
 
         _settings = _settingsService.Load();
         _lyricsEnabledForView = _settings.ShowLyricsInExpanded;
+        _pillScale = Math.Clamp(_settings.PillScale, 0.5, 2.0);
+        _pillOpacity = Math.Clamp(_settings.PillOpacity, 0.70, 1.0);
         RefreshPosition();
+        ApplyPillScaleAndOpacity();
+        RegisterOrUpdateHotkey();
         ApplyEqualizerColors();
         UpdateCollapsedLabel(animate: true);
         UpdateLyricLines(force: true);
@@ -604,6 +742,13 @@ public partial class MainWindow : Window
             _playbackTimer.Stop();
             _playbackTimer.Tick -= OnPlaybackTick;
             _playbackTimer = null;
+        }
+
+        if (_volumeHudTimer is not null)
+        {
+            _volumeHudTimer.Stop();
+            _volumeHudTimer.Tick -= OnVolumeHudTimerTick;
+            _volumeHudTimer = null;
         }
     }
 

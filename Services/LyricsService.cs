@@ -128,8 +128,10 @@ public sealed class LyricsService
     /// Looks up synced lyrics for the given track. Never throws for network/API failures:
     /// failures simply resolve to an empty <see cref="LyricsResult"/> (cached in memory only
     /// so a bad connection isn't hammered, but nothing permanent is persisted to disk).
+    /// When <paramref name="useNetEaseFallback"/> is false, the NetEase Cloud Music fallback
+    /// is skipped entirely (LRCLIB only).
     /// </summary>
-    public async Task<LyricsResult> GetLyricsAsync(string artist, string title, string album, TimeSpan duration, CancellationToken ct = default)
+    public async Task<LyricsResult> GetLyricsAsync(string artist, string title, string album, TimeSpan duration, CancellationToken ct = default, bool useNetEaseFallback = true)
     {
         var cleanArtist = Normalize(artist);
         var cleanTitle = Normalize(title);
@@ -174,19 +176,20 @@ public sealed class LyricsService
         // The shared fetch runs detached from any single caller's cancellation token so that one
         // caller navigating away cannot cancel the fetch that other callers are awaiting.
         // Cancellation of each individual caller is honored by WaitAsync(ct) below.
-        var request = FetchAndCacheAsync(trackKey, cleanArtist, cleanTitle, cleanAlbum, durationSeconds);
+        var request = FetchAndCacheAsync(trackKey, cleanArtist, cleanTitle, cleanAlbum, durationSeconds, useNetEaseFallback);
         var inFlight = _inFlight.GetOrAdd(trackKey, request);
         if (ReferenceEquals(inFlight, request))
         {
             _ = request.ContinueWith(
-                static (_, state) =>
+                static (completed, state) =>
                 {
-                    if (state is ValueTuple<LyricsService, string> pair)
+                    if (state is { } pair)
                     {
-                        pair.Item1._inFlight.TryRemove(pair.Item2, out Task<LyricsResult>? _);
+                        var (service, key) = ((LyricsService Service, string Key))pair;
+                        service._inFlight.TryRemove(key, out Task<LyricsResult>? _);
                     }
                 },
-                (this, trackKey),
+                (ValueTuple<LyricsService, string>?)(this, trackKey),
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
@@ -199,14 +202,14 @@ public sealed class LyricsService
     /// Performs the network fetch for <paramref name="trackKey"/> and populates the caches.
     /// Shared by every concurrent caller asking for the same track.
     /// </summary>
-    private async Task<LyricsResult> FetchAndCacheAsync(string trackKey, string artist, string title, string album, int durationSeconds)
+    private async Task<LyricsResult> FetchAndCacheAsync(string trackKey, string artist, string title, string album, int durationSeconds, bool useNetEaseFallback)
     {
         // Never throw out of the shared task: a faulted shared task would surface an unobserved
         // exception (or fault every joined caller) for what is only a lyrics lookup failure.
         LyricsResult result;
         try
         {
-            result = await FetchAsync(artist, title, album, durationSeconds, CancellationToken.None).ConfigureAwait(false);
+            result = await FetchAsync(artist, title, album, durationSeconds, CancellationToken.None, useNetEaseFallback).ConfigureAwait(false);
         }
         catch
         {
@@ -245,7 +248,7 @@ public sealed class LyricsService
         _memory[trackKey] = result;
     }
 
-    private static async Task<LyricsResult> FetchAsync(string artist, string title, string album, int durationSeconds, CancellationToken ct)
+    private static async Task<LyricsResult> FetchAsync(string artist, string title, string album, int durationSeconds, CancellationToken ct, bool useNetEaseFallback)
     {
         // 1) Exact match endpoint.
         var exact = await TryGetAsync(BuildGetUrl(artist, title, album, durationSeconds), ct).ConfigureAwait(false);
@@ -318,10 +321,14 @@ public sealed class LyricsService
         // 5) NetEase Cloud Music fallback (free, no API key, broad global + Turkish synced LRC catalog).
         //    Uses the plain-JSON /api/cloudsearch/pc + /api/song/lyric endpoints; /api/search/get/web is not
         //    usable from outside China (it returns an encrypted hex string in "result").
-        var netEaseResult = await TryFetchNetEaseAsync(searchArtist, searchTitle, durationSeconds, ct).ConfigureAwait(false);
-        if (netEaseResult is not null && netEaseResult.HasSyncedLyrics)
+        //    Skipped entirely when UseNetEaseFallback is false (LRCLIB only).
+        if (useNetEaseFallback)
         {
-            return netEaseResult;
+            var netEaseResult = await TryFetchNetEaseAsync(searchArtist, searchTitle, durationSeconds, ct).ConfigureAwait(false);
+            if (netEaseResult is not null && netEaseResult.HasSyncedLyrics)
+            {
+                return netEaseResult;
+            }
         }
 
         Log.Warn($"Lyrics not found: {searchArtist} - {searchTitle}");

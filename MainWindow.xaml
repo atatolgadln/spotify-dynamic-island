@@ -38,13 +38,17 @@
                 Background="#FF06070A"
                 BorderBrush="#20FFFFFF" BorderThickness="1"
                 ClipToBounds="False"
+                RenderTransformOrigin="0.5,0"
                 MouseEnter="OnPillMouseEnter"
                 MouseLeave="OnPillMouseLeave"
                 MouseLeftButtonUp="OnPillMouseLeftButtonUp"
                 PreviewMouseWheel="OnPillPreviewMouseWheel"
                 SnapsToDevicePixels="True">
             <Border.RenderTransform>
-                <TranslateTransform x:Name="PillSlideTransform" Y="0" />
+                <TransformGroup>
+                    <ScaleTransform x:Name="PillScaleTransform" ScaleX="1" ScaleY="1" />
+                    <TranslateTransform x:Name="PillSlideTransform" Y="0" />
+                </TransformGroup>
             </Border.RenderTransform>
 
             <Border.Effect>
@@ -408,6 +412,16 @@
                         </Grid>
                     </Grid>
                 </Grid>
+
+                <!-- Brief, unobtrusive volume HUD shown inside the pill during Ctrl+wheel adjustment. -->
+                <TextBlock x:Name="VolumeHud"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           FontFamily="{StaticResource UiFontFamily}"
+                           FontSize="14" FontWeight="SemiBold"
+                           Foreground="#F5F5F7"
+                           Opacity="0" Visibility="Collapsed"
+                           IsHitTestVisible="False"
+                           Text="100%" />
             </Grid>
         </Border>
     </Grid>

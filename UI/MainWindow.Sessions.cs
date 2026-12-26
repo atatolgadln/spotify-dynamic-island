@@ -149,7 +149,27 @@ public partial class MainWindow
 
     private void OnPillPreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (_isDisposed || (_track?.SessionCount ?? 0) <= 1 || e.Delta == 0)
+        if (_isDisposed || e.Delta == 0)
+        {
+            return;
+        }
+
+        // Ctrl + mouse wheel adjusts the active media app's per-session volume in 5% steps.
+        // Plain wheel (no Ctrl) keeps switching media sessions as before.
+        if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            if (_track is null)
+            {
+                return;
+            }
+
+            int direction = e.Delta > 0 ? +5 : -5;
+            bool adjusted = _volumeService.AdjustVolume(_track.SourceAppName, direction);
+            e.Handled = adjusted;
+            return;
+        }
+
+        if ((_track?.SessionCount ?? 0) <= 1)
         {
             return;
         }
@@ -161,9 +181,9 @@ public partial class MainWindow
             return;
         }
 
-        int direction = e.Delta < 0 ? +1 : -1;
-        _pendingSwitchDirection = direction;
-        if (_mediaService.SwitchSession(direction))
+        int switchDirection = e.Delta < 0 ? +1 : -1;
+        _pendingSwitchDirection = switchDirection;
+        if (_mediaService.SwitchSession(switchDirection))
         {
             _lastSessionWheelTick = now;
         }

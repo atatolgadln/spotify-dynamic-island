@@ -52,4 +52,26 @@ public static class Strings
 
     // TrayMenuWindow — log folder
     public static string OpenLogFolder => IsTurkish ? "Log klasörünü aç" : "Open log folder";
+
+    // TrayMenuWindow — global hotkey
+    public static string Hotkey => IsTurkish ? "Kısayol" : "Hotkey";
+    public static string HotkeyPressKeys => IsTurkish ? "Tuşa basın..." : "Press keys...";
+    public static string HotkeyCancelled => IsTurkish ? "İptal edildi" : "Cancelled";
+    public static string HotkeyInvalid => IsTurkish ? "Geçersiz kısayol" : "Invalid hotkey";
+    public static string HotkeyConflict => IsTurkish ? "Kısayol çakışması, öncekine dönüldü" : "Hotkey conflict, previous restored";
+
+    // TrayMenuWindow — pill scale & opacity
+    public static string PillSize => IsTurkish ? "Boyut" : "Size";
+    public static string PillSizeSmall => IsTurkish ? "Küçük" : "Small";
+    public static string PillSizeNormal => IsTurkish ? "Normal" : "Normal";
+    public static string PillSizeLarge => IsTurkish ? "Büyük" : "Large";
+    public static string PillOpacityLabel => IsTurkish ? "Saydamlık" : "Opacity";
+    public static string PillOpacityPercent(int percent) => IsTurkish ? $"%{percent}" : $"{percent}%";
+
+    // TrayMenuWindow — lyrics fallback toggle
+    public static string UseNetEaseFallback => IsTurkish ? "NetEase yedeği" : "NetEase fallback";
+    public static string UseNetEaseFallbackTooltip => IsTurkish ? "LRCLIB bulunamadığında NetEase'den dene" : "Try NetEase when LRCLIB has no lyrics";
+
+    // MainWindow — volume HUD
+    public static string VolumePercent(int percent) => IsTurkish ? $"Ses: %{percent}" : $"Volume: {percent}%";
 }

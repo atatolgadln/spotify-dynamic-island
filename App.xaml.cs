@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -59,7 +60,13 @@ namespace SpotifyDynamicIsland
             // WPF and WinForms share this thread; make sure WinForms never
             // installs its own synchronization context or message loop.
             WinForms.Application.EnableVisualStyles();
+
+            var version = Assembly.GetExecutingAssembly().GetName().Version;
+            Log.Info($"Spotify Dynamic Island v{version} starting");
+
             DispatcherUnhandledException += OnDispatcherUnhandledException;
+            AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
+            TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
             if (!AcquireSingleInstance())
             {
@@ -89,6 +96,11 @@ namespace SpotifyDynamicIsland
 
                 _mainWindow = new MainWindow(_mediaService, _lyricsService, _settingsService);
                 _mainWindow.Show();
+
+                // Register the global show/hide hotkey from the loaded settings. The
+                // registration mechanics live on MainWindow (it owns the HWND hook);
+                // App re-registers live whenever the hotkey changes.
+                ReRegisterHotkey();
 
                 CreateTrayIcon();
 
@@ -169,6 +181,18 @@ namespace SpotifyDynamicIsland
                 Visible = true,
             };
             _notifyIcon.MouseClick += OnTrayMouseClick;
+        }
+
+        /// <summary>
+        /// (Re)registers the global show/hide hotkey from <see cref="_settings"/>.Hotkey
+        /// via <see cref="HotkeyParser.TryParse"/> and <see cref="WindowInterop.RegisterToggleHotkey"/>.
+        /// Invoked at startup and exposed so the hotkey can be re-registered live when it changes.
+        /// On conflict <see cref="Log"/> warns and the previous working hotkey is restored
+        /// (handled by <see cref="MainWindow.RegisterOrUpdateHotkey"/>).
+        /// </summary>
+        public void ReRegisterHotkey()
+        {
+            _mainWindow?.RegisterOrUpdateHotkey();
         }
 
         /// <summary>
@@ -362,8 +386,19 @@ namespace SpotifyDynamicIsland
         private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
         {
             // A tray utility must survive transient UI / COM failures.
+            Log.Error("Dispatcher unhandled exception", e.Exception);
             System.Diagnostics.Debug.WriteLine(e.Exception);
             e.Handled = true;
+        }
+
+        private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            Log.Error("Unhandled exception", e.ExceptionObject as Exception);
+        }
+
+        private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            Log.Error("Unobserved task exception", e.Exception);
         }
 
         private void DisposeTrayResources()
@@ -521,6 +556,8 @@ namespace SpotifyDynamicIsland
 
         protected override void OnExit(ExitEventArgs e)
         {
+            Log.Info("Spotify Dynamic Island shutting down");
+
             DispatcherUnhandledException -= OnDispatcherUnhandledException;
 
             DisposeTrayResources();

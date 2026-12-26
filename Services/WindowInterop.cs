@@ -11,15 +11,12 @@ public static class WindowInterop
 
     public const int WM_HOTKEY = 0x0312;
     public const int HotkeyToggleId = 0x5344; // 'SD'
-    private const uint MOD_ALT = 0x0001;
-    private const uint MOD_NOREPEAT = 0x4000;
-    private const uint VK_D = 0x44;
 
-    public static bool RegisterToggleHotkey(Window window)
+    public static bool RegisterToggleHotkey(Window window, uint modifiers, uint vk)
     {
         nint hWnd = new WindowInteropHelper(window).Handle;
         if (hWnd == 0) return false;
-        return RegisterHotKey(hWnd, HotkeyToggleId, MOD_ALT | MOD_NOREPEAT, VK_D);
+        return RegisterHotKey(hWnd, HotkeyToggleId, modifiers, vk);
     }
 
     public static void UnregisterToggleHotkey(Window window)

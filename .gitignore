@@ -15,3 +15,5 @@ x86/
 *.log
 .DS_Store
 Thumbs.db
+graphify-out/
+publish/

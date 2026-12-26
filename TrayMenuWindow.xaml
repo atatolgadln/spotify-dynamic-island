@@ -166,6 +166,7 @@
                 <!-- 1. Göster / Gizle -->
                 <Button x:Name="ToggleVisibilityButton"
                         Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Show / hide"
                         Click="OnToggleVisibilityClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -202,11 +203,46 @@
                     </Grid>
                 </Button>
 
+                <!-- Global hotkey (click to capture a new combination) -->
+                <Button x:Name="HotkeyButton"
+                        Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Global hotkey"
+                        Click="OnHotkeyClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   FontFamily="{StaticResource FluentIconFont}"
+                                   FontSize="14"
+                                   Foreground="#E4E4EC"
+                                   Text="&#xE776;"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="HotkeyText"
+                                   Grid.Column="1"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="13"
+                                   Foreground="#F3F3F5"
+                                   Margin="8,0,8,0"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="HotkeyBadge"
+                                   Grid.Column="2"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="10.5"
+                                   Foreground="#9A9AA6"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                </Button>
+
                 <!-- 2. Divider -->
                 <Border Height="1" Background="#16FFFFFF" Margin="6,4" />
 
                 <!-- 3. Sadece Spotify -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Spotify only"
                         Click="OnSpotifyOnlyClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -241,6 +277,7 @@
 
                 <!-- 4. Küçük Modda Şarkı Sözü -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Lyrics in collapsed mode"
                         Click="OnLyricsCollapsedClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -275,6 +312,7 @@
 
                 <!-- 5. Duraklatınca Otomatik Gizle -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Auto-hide when paused"
                         Click="OnAutoHidePausedClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -309,6 +347,7 @@
 
                 <!-- 6. Windows ile Başlat -->
                 <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Start with Windows"
                         Click="OnStartWithWindowsClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -337,6 +376,74 @@
                                    Foreground="#F3F3F5"
                                    Text="&#xE73E;"
                                    HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                </Button>
+
+                <!-- Pill size cycling row -->
+                <Button x:Name="PillSizeButton"
+                        Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Pill size"
+                        Click="OnPillSizeClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   FontFamily="{StaticResource FluentIconFont}"
+                                   FontSize="14"
+                                   Foreground="#E4E4EC"
+                                   Text="&#xE8B9;"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="PillSizeText"
+                                   Grid.Column="1"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="13"
+                                   Foreground="#F3F3F5"
+                                   Margin="8,0,8,0"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="PillSizeBadge"
+                                   Grid.Column="2"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="10.5"
+                                   Foreground="#9A9AA6"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                </Button>
+
+                <!-- Pill opacity cycling row -->
+                <Button x:Name="PillOpacityButton"
+                        Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Pill opacity"
+                        Click="OnPillOpacityClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   FontFamily="{StaticResource FluentIconFont}"
+                                   FontSize="14"
+                                   Foreground="#E4E4EC"
+                                   Text="&#xE94B;"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="PillOpacityText"
+                                   Grid.Column="1"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="13"
+                                   Foreground="#F3F3F5"
+                                   Margin="8,0,8,0"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="PillOpacityBadge"
+                                   Grid.Column="2"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="10.5"
+                                   Foreground="#9A9AA6"
                                    VerticalAlignment="Center" />
                     </Grid>
                 </Button>
@@ -395,6 +502,7 @@
                 <!-- 11. Güncelleme -->
                 <Button x:Name="UpdateButton"
                         Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Check for updates"
                         Click="OnUpdateClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -437,9 +545,39 @@
                 <!-- 12. Divider -->
                 <Border Height="1" Background="#16FFFFFF" Margin="6,4" />
 
-                <!-- 13. Çıkış -->
+                <!-- 13. Log klasörünü aç / Open log folder -->
+                <Button Style="{StaticResource MenuRowButtonStyle}"
+                        AutomationProperties.Name="Open log folder"
+                        Click="OnOpenLogFolderClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   FontFamily="{StaticResource FluentIconFont}"
+                                   FontSize="14"
+                                   Foreground="#E4E4EC"
+                                   Text="&#xE8B8;"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1"
+                                   FontFamily="{StaticResource UiTextFont}"
+                                   FontSize="13"
+                                   Foreground="#F3F3F5"
+                                   Text="{x:Static services:Strings.OpenLogFolder}"
+                                   Margin="8,0,8,0"
+                                   VerticalAlignment="Center" />
+                    </Grid>
+                </Button>
+
+                <!-- 14. Divider -->
+                <Border Height="1" Background="#16FFFFFF" Margin="6,4" />
+
+                <!-- 15. Çıkış -->
                 <Button x:Name="ExitButton"
                         Style="{StaticResource DangerMenuRowButtonStyle}"
+                        AutomationProperties.Name="Exit"
                         Click="OnExitClick">
                     <Grid>
                         <Grid.ColumnDefinitions>

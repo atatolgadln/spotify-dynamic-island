@@ -2,12 +2,13 @@
 
 # Spotify Dynamic Island — One UI Now Bar for Windows
 
-**A native, hardware-accelerated Windows floating media pill inspired by Samsung One UI 7/8 Now Bar & Dynamic Island.**  
-*Per-app WASAPI Process Loopback FFT aurora waves • Synced line-by-line lyrics • Multi-session switcher • Auto-updates • Zero Electron*
+A native, hardware-accelerated Windows floating media pill inspired by Samsung One UI 7/8 Now Bar & Dynamic Island.
+
+Per-app WASAPI Process Loopback FFT aurora waves • Synced line-by-line lyrics • Multi-session switcher • Auto-updates • Zero Electron
 
 [![Latest Release](https://img.shields.io/github/v/release/atatolgadln/spotify-dynamic-island?style=for-the-badge&color=1DB954&label=Download&cacheSeconds=300)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/atatolgadln/spotify-dynamic-island/latest/SpotifyDynamicIsland-win-Setup.exe?style=for-the-badge&color=2ea44f&label=Downloads)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=for-the-badge&logo=windows)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
+[![Windows x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=for-the-badge&logo=windows)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
+[![Windows arm64](https://img.shields.io/badge/Windows-10%20%2F%2011%20(arm64)-0078D6?style=for-the-badge&logo=windows)](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest)
 [![.NET WPF](https://img.shields.io/badge/Native-.NET%20WPF-512BD4?style=for-the-badge)](SpotifyDynamicIsland.sln)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
@@ -31,6 +32,7 @@ Most Windows Dynamic Island clones wrap **Electron / Chromium**, burn 250–500 
 | **Spotify Setup** | **Zero config** (Windows SMTC — no API key, no login, no `sp_dc` cookie) | OAuth / developer app / cookies |
 | **Synced Lyrics** | [LRCLIB](https://lrclib.net/) primary with [NetEase Cloud Music](https://music.163.com/) fallback + local disk cache (`%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`) | Paid, broken, or Spotify-only |
 | **Updates** | Seamless **Velopack** delta auto-updates | Manual re-downloads |
+| **Architectures** | **win-x64** and **win-arm64** self-contained installers | Often x64-only or bloated |
 
 ---
 
@@ -46,16 +48,6 @@ Most Windows Dynamic Island clones wrap **Electron / Chromium**, burn 250–500 
 
 ---
 
-## Installation
-
-1. Download **`SpotifyDynamicIsland-win-Setup.exe`** from the [**Latest Release**](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest).
-2. Run the installer — no `.NET` runtime required (self-contained `win-x64` with automatic delta updates via Velopack).
-3. *(Optional)* Right-click the tray icon to enable **Start with Windows**.
-
-> **Windows SmartScreen note:** Because this is an unsigned indie open-source project, SmartScreen may prompt on first run (*More info → Run anyway*). Every installer is built transparently from this repository via [GitHub Actions](.github/workflows/release.yml).
-
----
-
 ## Shortcuts & Controls
 
 | Action | Trigger |
@@ -67,18 +59,45 @@ Most Windows Dynamic Island clones wrap **Electron / Chromium**, burn 250–500 
 | **Seek Track** | Click or drag anywhere along the aurora seek bar |
 | **Open Settings Menu** | **Right-click** tray icon |
 
+### Phase 4 Features
+
+- **Configurable hotkey:** Customize the global toggle shortcut beyond `Alt + D` in Settings → Hotkey.
+- **`Ctrl + Scroll` volume control:** Hold `Ctrl` and scroll the mouse wheel over the pill to adjust system volume.
+- **Pill size & opacity:** Adjust the pill dimensions and transparency via the tray settings menu.
+- **LRCLIB-only toggle:** Fetch lyrics from LRCLIB only, disabling the NetEase Cloud Music fallback in Settings → Lyrics.
+
+---
+
+## Installation
+
+1. Download **`SpotifyDynamicIsland-win-Setup.exe`** from the [**Latest Release**](https://github.com/atatolgadln/spotify-dynamic-island/releases/latest).
+   - Available for **win-x64** and **win-arm64** architectures.
+2. Run the installer — no `.NET` runtime required (self-contained with automatic delta updates via Velopack).
+3. *(Optional)* Right-click the tray icon to enable **Start with Windows**.
+
+> **Windows SmartScreen note:** Because this is an unsigned indie open-source project, SmartScreen may prompt on first run (*More info → Run anyway*). Every installer is built transparently from this repository via [GitHub Actions](.github/workflows/release.yml).
+
+---
+
+## Privacy
+
+This application collects **no telemetry** and **no personal data**. The only information sent externally is the **currently playing track's title and artist** to [LRCLIB](https://lrclib.net/) (primary) to fetch synchronized lyrics. An optional fallback to [NetEase Cloud Music](https://music.163.com/) is available but can be disabled in tray settings → lyrics. All lyrics caching occurs locally at `%LocalAppData%\SpotifyDynamicIsland\lyrics_cache`; nothing is bundled or sent implicitly.
+
 ---
 
 ## Build from Source
 
-Requires **.NET 11 SDK** on Windows 10/11:
+Requires **.NET 10 SDK** on Windows 10/11:
 
 ```powershell
 # Build
 dotnet build SpotifyDynamicIsland.sln -c Release
 
 # Publish self-contained win-x64
-dotnet publish SpotifyDynamicIsland.csproj -c Release -r win-x64 --self-contained true -o publish
+dotnet publish SpotifyDynamicIsland.csproj -c Release -r win-x64 --self-contained true -o publish-x64
+
+# Publish self-contained win-arm64
+dotnet publish SpotifyDynamicIsland.csproj -c Release -r win-arm64 --self-contained true -o publish-arm64
 ```
 
 ---

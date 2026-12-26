@@ -260,6 +260,48 @@ public partial class MainWindow
         timer.Start();
     }
 
+    private void OnPinExpandedToggleClick(object sender, RoutedEventArgs e)
+    {
+        _isExpandedPinned = PinExpandedToggle.IsChecked == true;
+        _settings.PinExpanded = _isExpandedPinned;
+        _settingsService.Save(_settings);
+        UpdatePinToggleVisual();
+
+        if (_isExpandedPinned)
+        {
+            CancelCollapseTimer();
+            if (!_isExpanded)
+            {
+                ExpandPill();
+            }
+        }
+        else
+        {
+            CancelExpandTimer();
+            CancelCollapseTimer();
+            if (_isExpanded)
+            {
+                CollapsePill();
+            }
+        }
+    }
+
+    private void UpdatePinToggleVisual()
+    {
+        if (PinExpandedToggle is null)
+        {
+            return;
+        }
+
+        PinExpandedToggle.IsChecked = _isExpandedPinned;
+        PinExpandedToggle.Foreground = _isExpandedPinned
+            ? CreateFrozenBrush(_accentColor)
+            : CreateFrozenBrush(Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF));
+        PinExpandedToggle.ToolTip = _isExpandedPinned
+            ? Strings.TooltipUnpinExpanded
+            : Strings.TooltipPinExpanded;
+    }
+
     private void OnPillMouseLeave(object sender, MouseEventArgs e)
     {
         _pointerInsidePill = false;
@@ -270,7 +312,7 @@ public partial class MainWindow
             return;
         }
 
-        if (_isExpanded || (_isDockedHidden && _isPeeking))
+        if ((_isExpanded && !_isExpandedPinned) || (_isDockedHidden && _isPeeking))
         {
             DispatcherTimer timer = EnsureCollapseTimer();
             timer.Interval = TimeSpan.FromMilliseconds(CollapseDelayMs);
@@ -344,7 +386,7 @@ public partial class MainWindow
             return;
         }
 
-        if (_isExpanded)
+        if (_isExpanded && !_isExpandedPinned)
         {
             CollapsePill();
         }

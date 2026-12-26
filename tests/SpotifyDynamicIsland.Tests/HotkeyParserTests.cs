@@ -1,108 +1,129 @@
 using Xunit;
 using SpotifyDynamicIsland.Services;
-using static SpotifyDynamicIsland.Services.HotkeyParser;
 
 namespace SpotifyDynamicIsland.Tests;
 
 public class HotkeyParserTests
 {
-    [Fact]
-    public void TryParse_AltD_ReturnsTrue()
-    {
-        var result = HotkeyParser.TryParse("Alt+D", out uint modifiers, out uint vk, out string normalized);
-
-        Assert.True(result);
-        Assert.Equal(MOD_ALT | MOD_NOREPEAT, modifiers);
-        Assert.Equal((uint)'D', vk);
-        Assert.Equal("Alt+D", normalized);
-    }
+    private const uint MOD_NOREPEAT = 0x4000;
 
     [Fact]
-    public void TryParse_CtrlAltS_ReturnsTrue()
+    public void TryParse_Null_ReturnsFalse()
     {
-        var result = HotkeyParser.TryParse("Ctrl+Alt+S", out uint modifiers, out uint vk, out string normalized);
-
-        Assert.True(result);
-        Assert.Equal(MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, modifiers);
-        Assert.Equal((uint)'S', vk);
-        Assert.Equal("Ctrl+Alt+S", normalized);
-    }
-
-    [Fact]
-    public void TryParse_ShiftF1_ReturnsTrue()
-    {
-        var result = HotkeyParser.TryParse("Shift+F1", out uint modifiers, out uint vk, out string normalized);
-
-        Assert.True(result);
-        Assert.Equal(MOD_SHIFT | MOD_NOREPEAT, modifiers);
-        Assert.Equal(0x70u, vk);
-        Assert.Equal("Shift+F1", normalized);
-    }
-
-    [Fact]
-    public void TryParse_Invalid_ReturnsFalse()
-    {
-        var result = HotkeyParser.TryParse("Invalid+Key", out _, out _, out _);
-        Assert.False(result);
+        Assert.False(HotkeyParser.TryParse(null, out _, out _, out _));
     }
 
     [Fact]
     public void TryParse_Empty_ReturnsFalse()
     {
-        var result = HotkeyParser.TryParse(string.Empty, out _, out _, out _);
-        Assert.False(result);
+        Assert.False(HotkeyParser.TryParse(string.Empty, out _, out _, out _));
     }
 
     [Fact]
-    public void TryParse_CtrlSpace_ReturnsTrue()
+    public void TryParse_WhitespaceOnly_ReturnsFalse()
     {
-        var result = HotkeyParser.TryParse("Ctrl+Space", out uint modifiers, out uint vk, out string normalized);
-
-        Assert.True(result);
-        Assert.Equal(MOD_CONTROL | MOD_NOREPEAT, modifiers);
-        Assert.Equal(0x20u, vk);
-        Assert.Equal("Ctrl+Space", normalized);
+        Assert.False(HotkeyParser.TryParse("   ", out _, out _, out _));
     }
 
     [Fact]
-    public void TryParse_CtrlEnter_ReturnsTrue()
+    public void TryParse_AltD_Parsed()
     {
-        var result = HotkeyParser.TryParse("Ctrl+Enter", out uint modifiers, out uint vk, out string normalized);
-
-        Assert.True(result);
-        Assert.Equal(MOD_CONTROL | MOD_NOREPEAT, modifiers);
-        Assert.Equal(0x0Du, vk);
-        Assert.Equal("Ctrl+Enter", normalized);
+        Assert.True(HotkeyParser.TryParse("Alt+D", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0001 | MOD_NOREPEAT), modifiers);
+        Assert.Equal((uint)'D', vk);
+        Assert.Equal("Alt+D", normalized);
     }
 
     [Fact]
-    public void TryParse_WinEsc_ReturnsTrue()
+    public void TryParse_CtrlAltS_Parsed()
     {
-        var result = HotkeyParser.TryParse("Win+Esc", out uint modifiers, out uint vk, out string normalized);
-
-        Assert.True(result);
-        Assert.Equal(MOD_WIN | MOD_NOREPEAT, modifiers);
-        Assert.Equal(0x1Bu, vk);
-        Assert.Equal("Win+Esc", normalized);
+        Assert.True(HotkeyParser.TryParse("Ctrl+Alt+S", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0002 | 0x0001 | MOD_NOREPEAT), modifiers);
+        Assert.Equal((uint)'S', vk);
+        Assert.Equal("Ctrl+Alt+S", normalized);
     }
 
     [Fact]
-    public void TryParse_CtrlShiftD_ReturnsTrue()
+    public void TryParse_CtrlShiftD_Parsed()
     {
-        var result = HotkeyParser.TryParse("Ctrl+Shift+D", out uint modifiers, out uint vk, out string normalized);
-
-        Assert.True(result);
-        Assert.Equal(MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, modifiers);
+        Assert.True(HotkeyParser.TryParse("Ctrl+Shift+D", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0002 | 0x0004 | MOD_NOREPEAT), modifiers);
         Assert.Equal((uint)'D', vk);
         Assert.Equal("Ctrl+Shift+D", normalized);
     }
 
     [Fact]
-    public void TryParse_ConservesNoRepeatFlag()
+    public void TryParse_WinF1_Parsed()
     {
-        var result = HotkeyParser.TryParse("Alt+D", out uint modifiers, out _, out _);
-
-        Assert.True(result);
-        Assert.Equal(MOD_NOREPEAT, modifiers & MOD_NOREPEAT);
+        Assert.True(HotkeyParser.TryParse("Win+F1", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0008 | MOD_NOREPEAT), modifiers);
+        Assert.Equal(0x70u, vk);
+        Assert.Equal("Win+F1", normalized);
     }
+
+    [Fact]
+    public void TryParse_CtrlEsc_Parsed()
+    {
+        Assert.True(HotkeyParser.TryParse("Ctrl+Esc", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0002 | MOD_NOREPEAT), modifiers);
+        Assert.Equal(0x1Bu, vk);
+        Assert.Equal("Ctrl+Esc", normalized);
+    }
+
+    [Fact]
+    public void TryParse_ShiftF12_Parsed()
+    {
+        Assert.True(HotkeyParser.TryParse("Shift+F12", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0004 | MOD_NOREPEAT), modifiers);
+        Assert.Equal(0x7Bu, vk);
+        Assert.Equal("Shift+F12", normalized);
+    }
+
+    [Fact]
+    public void TryParse_SingleKey_NoModifier()
+    {
+        Assert.True(HotkeyParser.TryParse("D", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal(MOD_NOREPEAT, modifiers);
+        Assert.Equal((uint)'D', vk);
+        Assert.Equal("D", normalized);
+    }
+
+    [Fact]
+    public void TryParse_CaseInsensitive()
+    {
+        Assert.True(HotkeyParser.TryParse("alt+d", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0001 | MOD_NOREPEAT), modifiers);
+        Assert.Equal((uint)'D', vk);
+        Assert.Equal("Alt+D", normalized);
+
+        Assert.True(HotkeyParser.TryParse("CTRL+ALT+S", out uint m2, out uint k2, out string n2));
+        Assert.Equal((uint)(0x0002 | 0x0001 | MOD_NOREPEAT), m2);
+        Assert.Equal("Ctrl+Alt+S", n2);
+    }
+
+    [Fact]
+    public void TryParse_UnknownModifier_ReturnsFalse()
+    {
+        Assert.False(HotkeyParser.TryParse("Foo+D", out _, out _, out _));
+        Assert.False(HotkeyParser.TryParse("Alt+UnknownKey", out _, out _, out _));
+    }
+
+    [Fact]
+    public void TryParse_Meta_IsValidModifier()
+    {
+        Assert.True(HotkeyParser.TryParse("Meta+D", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0008 | MOD_NOREPEAT), modifiers);
+        Assert.Equal((uint)'D', vk);
+        Assert.Equal("Win+D", normalized);
+    }
+
+    [Fact]
+    public void TryParse_DigitKey()
+    {
+        Assert.True(HotkeyParser.TryParse("Ctrl+5", out uint modifiers, out uint vk, out string normalized));
+        Assert.Equal((uint)(0x0002 | MOD_NOREPEAT), modifiers);
+        Assert.Equal((uint)'5', vk);
+        Assert.Equal("Ctrl+5", normalized);
+    }
+
 }

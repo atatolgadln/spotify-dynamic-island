@@ -108,6 +108,7 @@ public partial class MainWindow : Window
     private bool _lyricSlotShowsA = true;
 
     private bool _isExpanded;
+    private bool _isExpandedPinned;
     private bool _pointerInsidePill;
     private bool _pointerOnTopEdge;
     private bool _isDockedHidden;
@@ -144,6 +145,7 @@ public partial class MainWindow : Window
         _settingsService = settingsService;
         _settings = settingsService.Load();
         _lyricsEnabledForView = _settings.ShowLyricsInExpanded;
+        _isExpandedPinned = _settings.PinExpanded;
         _pillScale = Math.Clamp(_settings.PillScale, 0.5, 2.0);
         _pillOpacity = Math.Clamp(_settings.PillOpacity, 0.70, 1.0);
 
@@ -348,6 +350,12 @@ public partial class MainWindow : Window
         RefreshPosition();
         UpdateClipRegions();
         ApplyPerformanceTargets();
+        UpdatePinToggleVisual();
+
+        if (_isExpandedPinned)
+        {
+            ExpandPill();
+        }
     }
 
     private void OnWindowClosed(object? sender, EventArgs e)
@@ -482,6 +490,7 @@ public partial class MainWindow : Window
 
         _settings = _settingsService.Load();
         _lyricsEnabledForView = _settings.ShowLyricsInExpanded;
+        _isExpandedPinned = _settings.PinExpanded;
         _pillScale = Math.Clamp(_settings.PillScale, 0.5, 2.0);
         _pillOpacity = Math.Clamp(_settings.PillOpacity, 0.70, 1.0);
         RefreshPosition();
@@ -869,7 +878,7 @@ public partial class MainWindow : Window
             _ = SeekSafelyAsync(target);
         }
 
-        if (_isExpanded && !_pointerInsidePill && !SeekBar.IsDragging)
+        if (_isExpanded && !_isExpandedPinned && !_pointerInsidePill && !SeekBar.IsDragging)
         {
             DispatcherTimer timer = EnsureCollapseTimer();
             timer.Interval = TimeSpan.FromMilliseconds(CollapseDelayMs);
@@ -1037,6 +1046,8 @@ public partial class MainWindow : Window
         RepeatGlyph.Text = repeat == RepeatMode.Track ? "\uE8ED" : "\uE8EE";
         RepeatDot.Fill = accentBrush;
         RepeatDot.Visibility = repeatOn ? Visibility.Visible : Visibility.Hidden;
+
+        UpdatePinToggleVisual();
     }
 
     private async Task RunTransportAsync(Func<Task> action, int kind)

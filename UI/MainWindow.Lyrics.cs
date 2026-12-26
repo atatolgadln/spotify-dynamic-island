@@ -62,7 +62,7 @@ public partial class MainWindow
         LyricsResult result = new();
         try
         {
-            result = await _lyricsService.GetLyricsAsync(artist, title, album, duration, cts.Token);
+            result = await _lyricsService.GetLyricsAsync(artist, title, album, duration, cts.Token, _settings.UseNetEaseFallback);
         }
         catch (OperationCanceledException)
         {

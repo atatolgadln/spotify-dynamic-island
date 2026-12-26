@@ -216,6 +216,16 @@
                             </StackPanel>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <ToggleButton x:Name="PinExpandedToggle"
+                                              Style="{StaticResource LyricsToggleButtonStyle}"
+                                              AutomationProperties.Name="Pin expanded card"
+                                              ToolTip="{x:Static services:Strings.TooltipPinExpanded}"
+                                              IsChecked="False"
+                                              Click="OnPinExpandedToggleClick"
+                                              Margin="0,0,4,0">
+                                    <Path Style="{StaticResource ToggleGlyphPathStyle}" Width="12" Height="12"
+                                          Data="M 10.6,1.4 L 14.6,5.4 L 13.5,6.5 L 12.1,5.8 L 9.3,8.6 L 9.8,11.2 L 8.7,12.3 L 6.1,9.7 L 2.2,13.6 L 1.2,13.8 L 1.4,12.8 L 5.3,8.9 L 2.7,6.3 L 3.8,5.2 L 6.4,5.7 L 9.2,2.9 L 8.5,1.5 Z" />
+                                </ToggleButton>
                                 <ToggleButton x:Name="LyricsToggle"
                                               Style="{StaticResource LyricsToggleButtonStyle}"
                                               AutomationProperties.Name="Toggle lyrics"

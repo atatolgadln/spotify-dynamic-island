@@ -18,4 +18,10 @@ public sealed class AppSettings
 
     /// <summary>Pill opacity, clamped to 0.70..1.0 by the UI.</summary>
     public double PillOpacity { get; set; } = 1.0;
+
+    /// <summary>When false, skip the NetEase Cloud Music lyrics fallback (LRCLIB only).</summary>
+    public bool UseNetEaseFallback { get; set; } = true;
+
+    /// <summary>When true, keep the dynamic island pinned in expanded card mode instead of auto-collapsing to pill.</summary>
+    public bool PinExpanded { get; set; } = false;
 }

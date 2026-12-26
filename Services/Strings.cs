@@ -68,10 +68,6 @@ public static class Strings
     public static string PillOpacityLabel => IsTurkish ? "Saydamlık" : "Opacity";
     public static string PillOpacityPercent(int percent) => IsTurkish ? $"%{percent}" : $"{percent}%";
 
-    // TrayMenuWindow — lyrics fallback toggle
-    public static string UseNetEaseFallback => IsTurkish ? "NetEase yedeği" : "NetEase fallback";
-    public static string UseNetEaseFallbackTooltip => IsTurkish ? "LRCLIB bulunamadığında NetEase'den dene" : "Try NetEase when LRCLIB has no lyrics";
-
     // MainWindow — volume HUD
     public static string VolumePercent(int percent) => IsTurkish ? $"Ses: %{percent}" : $"Volume: {percent}%";
 }

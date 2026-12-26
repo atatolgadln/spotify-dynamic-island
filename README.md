@@ -64,7 +64,6 @@ Most Windows Dynamic Island clones wrap **Electron / Chromium**, burn 250–500 
 - **Configurable hotkey:** Customize the global toggle shortcut beyond `Alt + D` in Settings → Hotkey.
 - **`Ctrl + Scroll` volume control:** Hold `Ctrl` and scroll the mouse wheel over the pill to adjust system volume.
 - **Pill size & opacity:** Adjust the pill dimensions and transparency via the tray settings menu.
-- **LRCLIB-only toggle:** Fetch lyrics from LRCLIB only, disabling the NetEase Cloud Music fallback in Settings → Lyrics.
 
 ---
 

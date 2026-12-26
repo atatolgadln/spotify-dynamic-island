@@ -27,13 +27,6 @@ public class AppSettingsTests
     }
 
     [Fact]
-    public void Defaults_UseNetEaseFallbackIsTrue()
-    {
-        var settings = new AppSettings();
-        Assert.True(settings.UseNetEaseFallback);
-    }
-
-    [Fact]
     public void Can_Set_Hotkey()
     {
         var settings = new AppSettings();
@@ -58,14 +51,6 @@ public class AppSettingsTests
     }
 
     [Fact]
-    public void Can_Set_UseNetEaseFallback()
-    {
-        var settings = new AppSettings();
-        settings.UseNetEaseFallback = false;
-        Assert.False(settings.UseNetEaseFallback);
-    }
-
-    [Fact]
     public void PillScale_Clamped_0_5_2_0()
     {
         var settings = new AppSettings();
@@ -81,13 +66,5 @@ public class AppSettingsTests
         var settings = new AppSettings();
         settings.PillOpacity = 0.50;
         Assert.Equal(0.50, settings.PillOpacity);
-    }
-
-    [Fact]
-    public void UseNetEaseFallback_Clamped_DefaultTrue()
-    {
-        var settings = new AppSettings();
-        // The model defaults to true; no clamping in the model itself.
-        Assert.True(settings.UseNetEaseFallback);
     }
 }

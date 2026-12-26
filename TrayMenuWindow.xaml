@@ -448,42 +448,6 @@
                     </Grid>
                 </Button>
 
-                <!-- NetEase fallback toggle row -->
-                <Button x:Name="NetEaseFallbackButton"
-                        Style="{StaticResource MenuRowButtonStyle}"
-                        AutomationProperties.Name="NetEase fallback"
-                        Click="OnNetEaseFallbackClick">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="22" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="20" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0"
-                                   FontFamily="{StaticResource FluentIconFont}"
-                                   FontSize="14"
-                                   Foreground="#E4E4EC"
-                                   Text="&#xE8C1;"
-                                   HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" />
-                        <TextBlock x:Name="NetEaseFallbackText"
-                                   Grid.Column="1"
-                                   FontFamily="{StaticResource UiTextFont}"
-                                   FontSize="13"
-                                   Foreground="#F3F3F5"
-                                   Margin="8,0,8,0"
-                                   VerticalAlignment="Center" />
-                        <TextBlock x:Name="NetEaseFallbackCheck"
-                                   Grid.Column="2"
-                                   FontFamily="{StaticResource FluentIconFont}"
-                                   FontSize="12"
-                                   Foreground="#F3F3F5"
-                                   Text="&#xE73E;"
-                                   HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" />
-                    </Grid>
-                </Button>
-
                 <!-- 7. Divider -->
                 <Border Height="1" Background="#16FFFFFF" Margin="6,4" />
 

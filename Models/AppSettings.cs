@@ -18,7 +18,4 @@ public sealed class AppSettings
 
     /// <summary>Pill opacity, clamped to 0.70..1.0 by the UI.</summary>
     public double PillOpacity { get; set; } = 1.0;
-
-    /// <summary>When false, skip the NetEase Cloud Music lyrics fallback (LRCLIB only).</summary>
-    public bool UseNetEaseFallback { get; set; } = true;
 }

@@ -122,7 +122,6 @@ namespace SpotifyDynamicIsland
             RefreshHotkeyRow();
             RefreshPillSizeRow();
             RefreshPillOpacityRow();
-            RefreshNetEaseFallbackRow();
 
             Drawing.Point cursorPx = WinForms.Cursor.Position;
             WinForms.Screen screen = WinForms.Screen.FromPoint(cursorPx);
@@ -359,12 +358,6 @@ namespace SpotifyDynamicIsland
             PillOpacityBadge.Text = Strings.PillOpacityPercent(percent);
         }
 
-        private void RefreshNetEaseFallbackRow()
-        {
-            NetEaseFallbackText.Text = Strings.UseNetEaseFallback;
-            NetEaseFallbackCheck.Visibility = _settings.UseNetEaseFallback ? Visibility.Visible : Visibility.Collapsed;
-        }
-
         private void RefreshMonitorPills()
         {
             foreach ((int monitorIndex, Button button) in _monitorButtons)
@@ -513,14 +506,6 @@ namespace SpotifyDynamicIsland
             _settingsService.Save(_settings);
             _refreshMainWindow();
             RefreshPillOpacityRow();
-        }
-
-        private void OnNetEaseFallbackClick(object sender, RoutedEventArgs e)
-        {
-            _settings.UseNetEaseFallback = !_settings.UseNetEaseFallback;
-            _settingsService.Save(_settings);
-            _refreshMainWindow();
-            RefreshNetEaseFallbackRow();
         }
 
         private void OnUpdateClick(object sender, RoutedEventArgs e)

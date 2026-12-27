@@ -63,6 +63,11 @@ public partial class MainWindow
         UpdatePlaybackTimer();
         UpdateSeekBarPlayingState();
         ApplyEqualizerVisual(_track?.IsPlaying == true);
+
+        if (_isExpandedPinned && !_isExpanded)
+        {
+            ExpandPill();
+        }
     }
 
     private void EnterPeekMode()
@@ -80,6 +85,11 @@ public partial class MainWindow
         UpdatePlaybackTimer();
         UpdateSeekBarPlayingState();
         ApplyEqualizerVisual(_track?.IsPlaying == true);
+
+        if (_isExpandedPinned && !_isExpanded)
+        {
+            ExpandPill();
+        }
     }
 
     private void AnimatePillDock(bool show)

@@ -270,6 +270,10 @@ public partial class MainWindow
         if (_isExpandedPinned)
         {
             CancelCollapseTimer();
+            if (_isDockedHidden && _isPeeking)
+            {
+                PinNotch();
+            }
             if (!_isExpanded)
             {
                 ExpandPill();
@@ -312,7 +316,9 @@ public partial class MainWindow
             return;
         }
 
-        if ((_isExpanded && !_isExpandedPinned) || (_isDockedHidden && _isPeeking))
+        if ((_isExpanded && !_isExpandedPinned)
+            || (_isDockedHidden && _isPeeking)
+            || (_settings.AutoHideWhenPaused && _track?.IsPlaying != true))
         {
             DispatcherTimer timer = EnsureCollapseTimer();
             timer.Interval = TimeSpan.FromMilliseconds(CollapseDelayMs);

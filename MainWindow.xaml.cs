@@ -500,6 +500,7 @@ public partial class MainWindow : Window
         UpdateCollapsedLabel(animate: true);
         UpdateLyricLines(force: true);
         UpdateLyricsVisibility();
+        UpdatePinToggleVisual();
         UpdatePlaybackTimer();
         EvaluateAutoHideWhenPaused();
     }
@@ -878,7 +879,8 @@ public partial class MainWindow : Window
             _ = SeekSafelyAsync(target);
         }
 
-        if (_isExpanded && !_isExpandedPinned && !_pointerInsidePill && !SeekBar.IsDragging)
+        if (((_isExpanded && !_isExpandedPinned) || (_settings.AutoHideWhenPaused && _track?.IsPlaying != true))
+            && !_pointerInsidePill && !SeekBar.IsDragging)
         {
             DispatcherTimer timer = EnsureCollapseTimer();
             timer.Interval = TimeSpan.FromMilliseconds(CollapseDelayMs);

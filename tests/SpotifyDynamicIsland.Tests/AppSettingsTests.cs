@@ -24,6 +24,7 @@ public class AppSettingsTests
         Assert.Equal(1.0, settings.PillScale);
         Assert.Equal(1.0, settings.PillOpacity);
         Assert.True(settings.UseNetEaseFallback);
+        Assert.False(settings.PinExpanded);
     }
 
     [Fact]
@@ -42,6 +43,7 @@ public class AppSettingsTests
             PillScale = 1.15,
             PillOpacity = 0.80,
             UseNetEaseFallback = false,
+            PinExpanded = true,
         };
 
         Assert.False(settings.SpotifyOnly);
@@ -55,6 +57,7 @@ public class AppSettingsTests
         Assert.Equal(1.15, settings.PillScale);
         Assert.Equal(0.80, settings.PillOpacity);
         Assert.False(settings.UseNetEaseFallback);
+        Assert.True(settings.PinExpanded);
     }
 
     [Fact]
@@ -78,6 +81,7 @@ public class AppSettingsTests
                 PillScale = 0.85,
                 PillOpacity = 0.70,
                 UseNetEaseFallback = false,
+                PinExpanded = true,
             };
 
             service.Save(original);
@@ -95,6 +99,7 @@ public class AppSettingsTests
             Assert.Equal(original.PillScale, loaded.PillScale);
             Assert.Equal(original.PillOpacity, loaded.PillOpacity);
             Assert.Equal(original.UseNetEaseFallback, loaded.UseNetEaseFallback);
+            Assert.Equal(original.PinExpanded, loaded.PinExpanded);
         }
         finally
         {
@@ -130,6 +135,7 @@ public class AppSettingsTests
             Assert.Equal(1.0, loaded.PillScale);
             Assert.Equal(1.0, loaded.PillOpacity);
             Assert.True(loaded.UseNetEaseFallback);
+            Assert.False(loaded.PinExpanded);
         }
         finally
         {

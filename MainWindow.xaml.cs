@@ -102,8 +102,10 @@ public partial class MainWindow : Window
     private (string Prev, string Current, string Next) _lyricLines = (string.Empty, string.Empty, string.Empty);
     private int _activeLyricIndex = -1;
     private int _renderedLyricIndex = int.MinValue;
+    private double _renderedLyricOpacity = 1.0;
 
     private string _lastCollapsedText = string.Empty;
+    private double _lastCollapsedOpacity = 1.0;
     private bool _collapsedSlotShowsA = true;
     private bool _lyricSlotShowsA = true;
 
@@ -191,7 +193,8 @@ public partial class MainWindow : Window
 
         ApplyPalette(_palette, animate: false);
         ApplyEqualizerVisual(false);
-        ApplyCollapsedText(ComputeCollapsedText(), animate: false);
+        (string initialCollapsedText, double initialCollapsedOpacity) = ComputeCollapsedLabel();
+        ApplyCollapsedText(initialCollapsedText, initialCollapsedOpacity, animate: false);
         UpdateSeekBarPlayingState();
         UpdatePlaybackTimer();
         UpdateLyricLines(force: true);
@@ -497,8 +500,8 @@ public partial class MainWindow : Window
         ApplyPillScaleAndOpacity();
         RegisterOrUpdateHotkey();
         ApplyEqualizerColors();
-        UpdateCollapsedLabel(animate: true);
         UpdateLyricLines(force: true);
+        UpdateCollapsedLabel(animate: true);
         UpdateLyricsVisibility();
         UpdatePinToggleVisual();
         UpdatePlaybackTimer();

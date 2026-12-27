@@ -20,6 +20,8 @@ public partial class MainWindow
     //  Lyrics visibility + CurrentLyricA/B swap + collapsed label
     // =====================================================================
 
+    private const double UpcomingLyricOpacity = 0.5;
+
     private void ResetLyricsState()
     {
         CancelLyricsRequest();
@@ -40,7 +42,7 @@ public partial class MainWindow
 
         _renderedLyricIndex = int.MinValue;
         _lyricLines = (string.Empty, string.Empty, string.Empty);
-        ApplySingleLyricCrossfade(force: true, string.Empty);
+        ApplySingleLyricCrossfade(force: true, string.Empty, 1.0);
     }
 
     private async Task FetchLyricsAsync(
@@ -217,23 +219,42 @@ public partial class MainWindow
 
         _lyricLines = (prev, current, next);
         _renderedLyricIndex = index;
-        ApplySingleLyricCrossfade(force, current);
+
+        bool isUpcomingIntro = index < 0 && !string.IsNullOrWhiteSpace(next);
+        string displayText = isUpcomingIntro ? next : current;
+        double targetOpacity = isUpcomingIntro ? UpcomingLyricOpacity : 1.0;
+        ApplySingleLyricCrossfade(force, displayText, targetOpacity);
     }
 
-    private void ApplySingleLyricCrossfade(bool force, string current)
+    private void ApplySingleLyricCrossfade(bool force, string current, double targetOpacity = 1.0)
     {
         TextBlock active = _lyricSlotShowsA ? CurrentLyricA : CurrentLyricB;
         if (!force && string.Equals(active.Text, current, StringComparison.Ordinal))
         {
+            if (Math.Abs(_renderedLyricOpacity - targetOpacity) < 0.001)
+            {
+                return;
+            }
+
+            _renderedLyricOpacity = targetOpacity;
+            double fromOpacity = active.Opacity;
+            active.BeginAnimation(OpacityProperty, null);
+            DoubleAnimation opacityAnim = new(fromOpacity, targetOpacity, LyricFadeDuration)
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+            };
+            active.BeginAnimation(OpacityProperty, opacityAnim);
             return;
         }
+
+        _renderedLyricOpacity = targetOpacity;
 
         if (force)
         {
             CurrentLyricA.BeginAnimation(OpacityProperty, null);
             CurrentLyricB.BeginAnimation(OpacityProperty, null);
             CurrentLyricA.Text = current;
-            CurrentLyricA.Opacity = 1;
+            CurrentLyricA.Opacity = string.IsNullOrEmpty(current) ? 0 : targetOpacity;
             CurrentLyricB.Text = string.Empty;
             CurrentLyricB.Opacity = 0;
             _lyricSlotShowsA = true;
@@ -244,40 +265,50 @@ public partial class MainWindow
         TextBlock incoming = _lyricSlotShowsA ? CurrentLyricB : CurrentLyricA;
         _lyricSlotShowsA = !_lyricSlotShowsA;
 
+        double outgoingOpacity = outgoing.Opacity;
         outgoing.BeginAnimation(OpacityProperty, null);
         incoming.BeginAnimation(OpacityProperty, null);
         incoming.Text = current;
         incoming.Opacity = 0;
 
-        if (string.IsNullOrEmpty(outgoing.Text))
+        if (string.IsNullOrEmpty(outgoing.Text) || outgoingOpacity < 0.01)
         {
             outgoing.Opacity = 0;
         }
         else
         {
-            DoubleAnimation fadeOut = new(1.0, 0.0, LyricFadeDuration)
+            DoubleAnimation fadeOut = new(outgoingOpacity, 0.0, LyricFadeDuration)
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn },
             };
             outgoing.BeginAnimation(OpacityProperty, fadeOut);
         }
 
-        DoubleAnimation fadeIn = new(0.0, 1.0, LyricFadeDuration)
+        if (string.IsNullOrEmpty(current))
         {
-            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-        };
-        incoming.BeginAnimation(OpacityProperty, fadeIn);
+            incoming.Opacity = 0;
+        }
+        else
+        {
+            DoubleAnimation fadeIn = new(0.0, targetOpacity, LyricFadeDuration)
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+            };
+            incoming.BeginAnimation(OpacityProperty, fadeIn);
+        }
     }
 
     // =====================================================================
     //  Collapsed label (crossfading lyric / "Title — Artist" / idle text)
     // =====================================================================
 
-    private string ComputeCollapsedText()
+    private string ComputeCollapsedText() => ComputeCollapsedLabel().Text;
+
+    private (string Text, double Opacity) ComputeCollapsedLabel()
     {
         if (_track is null)
         {
-            return GetIdleText();
+            return (GetIdleText(), 1.0);
         }
 
         if (IsSpotifyTrack(_track) && _lyrics.HasSyncedLyrics && _settings.ShowLyricsInCollapsed && _lyricsEnabledForView)
@@ -285,49 +316,75 @@ public partial class MainWindow
             string current = _lyricLines.Current;
             if (!string.IsNullOrWhiteSpace(current))
             {
-                return current;
+                return (current, 1.0);
             }
             if (!string.IsNullOrWhiteSpace(_lyricLines.Next))
             {
-                return _lyricLines.Next;
+                return (_lyricLines.Next, UpcomingLyricOpacity);
             }
-            return _lyricLines.Prev;
+            return (_lyricLines.Prev, 1.0);
         }
 
         string title = _track.Title ?? string.Empty;
         string artist = _track.Artist ?? string.Empty;
         if (title.Length == 0 && artist.Length == 0)
         {
-            return _track.SourceAppName ?? GetIdleText();
+            return (_track.SourceAppName ?? GetIdleText(), 1.0);
         }
 
         if (title.Length == 0)
         {
-            return artist;
+            return (artist, 1.0);
         }
 
-        return artist.Length == 0 ? title : $"{title} — {artist}";
+        return (artist.Length == 0 ? title : $"{title} — {artist}", 1.0);
     }
 
     private void UpdateCollapsedLabel(bool animate)
     {
-        string text = ComputeCollapsedText();
-        if (string.Equals(text, _lastCollapsedText, StringComparison.Ordinal))
+        (string text, double targetOpacity) = ComputeCollapsedLabel();
+        if (string.Equals(text, _lastCollapsedText, StringComparison.Ordinal) &&
+            Math.Abs(targetOpacity - _lastCollapsedOpacity) < 0.001)
         {
             return;
         }
 
-        ApplyCollapsedText(text, animate);
+        ApplyCollapsedText(text, targetOpacity, animate);
     }
 
-    private void ApplyCollapsedText(string text, bool animate)
+    private void ApplyCollapsedText(string text, double targetOpacity, bool animate)
     {
-        if (string.Equals(text, _lastCollapsedText, StringComparison.Ordinal) && (CollapsedTextA.Text == text || CollapsedTextB.Text == text))
+        StackPanel activeSlot = _collapsedSlotShowsA ? CollapsedTextSlotA : CollapsedTextSlotB;
+        TextBlock activeText = _collapsedSlotShowsA ? CollapsedTextA : CollapsedTextB;
+
+        if (string.Equals(text, _lastCollapsedText, StringComparison.Ordinal) &&
+            string.Equals(activeText.Text, text, StringComparison.Ordinal))
         {
+            if (Math.Abs(targetOpacity - _lastCollapsedOpacity) < 0.001)
+            {
+                return;
+            }
+
+            _lastCollapsedOpacity = targetOpacity;
+            double fromOpacity = activeSlot.Opacity;
+            activeSlot.BeginAnimation(OpacityProperty, null);
+
+            if (!animate)
+            {
+                activeSlot.Opacity = targetOpacity;
+                return;
+            }
+
+            DoubleAnimation opacityAnim = new(fromOpacity, targetOpacity, CollapsedTextFade)
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+            };
+            activeSlot.BeginAnimation(OpacityProperty, opacityAnim);
             return;
         }
 
         _lastCollapsedText = text;
+        _lastCollapsedOpacity = targetOpacity;
         _collapsedSlotShowsA = !_collapsedSlotShowsA;
 
         StackPanel outgoingSlot = _collapsedSlotShowsA ? CollapsedTextSlotB : CollapsedTextSlotA;
@@ -335,6 +392,7 @@ public partial class MainWindow
         TextBlock outgoing = _collapsedSlotShowsA ? CollapsedTextB : CollapsedTextA;
         TextBlock incoming = _collapsedSlotShowsA ? CollapsedTextA : CollapsedTextB;
 
+        double outgoingOpacity = outgoingSlot.Opacity;
         outgoingSlot.BeginAnimation(OpacityProperty, null);
         incomingSlot.BeginAnimation(OpacityProperty, null);
 
@@ -347,7 +405,7 @@ public partial class MainWindow
             StopCollapsedMarquee(outgoingSlot);
             outgoingSlot.Opacity = 0;
             outgoing.Text = string.Empty;
-            incomingSlot.Opacity = 1;
+            incomingSlot.Opacity = targetOpacity;
 
             if (!_isExpanded)
             {
@@ -357,14 +415,14 @@ public partial class MainWindow
             return;
         }
 
-        if (string.IsNullOrEmpty(outgoing.Text))
+        if (string.IsNullOrEmpty(outgoing.Text) || outgoingOpacity < 0.01)
         {
             StopCollapsedMarquee(outgoingSlot);
             outgoingSlot.Opacity = 0;
         }
         else
         {
-            DoubleAnimation fadeOut = new(1.0, 0.0, CollapsedTextFade)
+            DoubleAnimation fadeOut = new(outgoingOpacity, 0.0, CollapsedTextFade)
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn },
             };
@@ -378,7 +436,7 @@ public partial class MainWindow
             outgoingSlot.BeginAnimation(OpacityProperty, fadeOut);
         }
 
-        DoubleAnimation fadeIn = new(0.0, 1.0, CollapsedTextFade)
+        DoubleAnimation fadeIn = new(0.0, targetOpacity, CollapsedTextFade)
         {
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
         };

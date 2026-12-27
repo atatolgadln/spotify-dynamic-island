@@ -16,6 +16,10 @@ Per-app WASAPI Process Loopback FFT aurora waves • Synced line-by-line lyrics 
 
 <img src="Assets/demo.gif" alt="Spotify Dynamic Island Demo" width="800" />
 
+<br />
+
+<sub><a href="Assets/demo.mp4">Watch 1080p HD Demo (MP4)</a></sub>
+
 </div>
 
 ---

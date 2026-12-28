@@ -39,7 +39,7 @@ public partial class MainWindow
 
         AnimatePill(
             ExpandedWidth,
-            GetTargetExpandedHeight(),
+            GetExpandedHeightTarget(),
             ExpandedCorner,
             ExpandDuration,
             enteringCollapsed: false);
@@ -155,7 +155,7 @@ public partial class MainWindow
 
     private void AnimatePillHeight(double toHeight, TimeSpan duration)
     {
-        double fromHeight = double.IsNaN(Pill.Height) ? GetTargetExpandedHeight() : Pill.Height;
+        double fromHeight = double.IsNaN(Pill.Height) ? GetExpandedHeightTarget() : Pill.Height;
         if (Math.Abs(fromHeight - toHeight) < 0.5)
         {
             return;

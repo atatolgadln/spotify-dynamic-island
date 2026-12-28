@@ -82,12 +82,16 @@ public partial class MainWindow
 
         void Apply()
         {
-            if (cts.IsCancellationRequested || _isDisposed)
+            // A newer request owns the loading state for the current track; don't touch it.
+            if (!ReferenceEquals(_lyricsCts, cts))
             {
                 return;
             }
 
-            if (!ReferenceEquals(_lyricsCts, cts))
+            // This request is current: loading for the current track is concluding.
+            _lyricsLoading = false;
+
+            if (cts.IsCancellationRequested || _isDisposed)
             {
                 return;
             }
@@ -174,8 +178,18 @@ public partial class MainWindow
 
         if (_isExpanded)
         {
-            AnimatePillHeight(GetTargetExpandedHeight(), ExpandDuration);
+            AnimatePillHeight(GetExpandedHeightTarget(), ExpandDuration);
         }
+    }
+
+    /// <summary>
+    /// Target expanded-card height. While lyrics are loading for the current track, keep the
+    /// card at full height so it never shrinks to the no-lyrics size prematurely (and get stuck
+    /// there when the lyrics finish loading).
+    /// </summary>
+    private double GetExpandedHeightTarget()
+    {
+        return _lyricsLoading ? ExpandedHeight : GetTargetExpandedHeight();
     }
 
     private void OnLyricsToggleClick(object sender, RoutedEventArgs e)

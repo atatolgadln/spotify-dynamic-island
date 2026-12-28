@@ -122,6 +122,11 @@ public partial class MainWindow : Window
     private bool _isDisposed;
     private bool _lyricsEnabledForView = true;
 
+    // True while a lyrics fetch for the currently-displayed (expanded) track is in flight.
+    // While loading, the expanded card is kept at its full height so it never shrinks to the
+    // no-lyrics size prematurely and get stuck there when the lyrics arrive.
+    private bool _lyricsLoading;
+
     // ---- Session switching (multi-media) --------------------------------
     private int _pendingSwitchDirection;
     private long _lastSessionWheelTick = long.MinValue;
@@ -637,6 +642,15 @@ public partial class MainWindow : Window
 
         UpdatePlayPauseGlyph();
         UpdateShuffleRepeatVisuals();
+
+        // Decide up front whether we'll fetch lyrics for this track. While a fetch is in flight
+        // and the card is expanded, keep it at full height instead of shrinking to the no-lyrics
+        // size prematurely (it would otherwise get stuck there when the lyrics arrive).
+        _lyricsLoading = track is not null
+            && IsSpotifyTrack(track)
+            && trackChanged
+            && !string.IsNullOrWhiteSpace(track.Title);
+
         UpdateLyricsVisibility();
         UpdateCollapsedLabel(animate: true);
 

@@ -183,4 +183,80 @@ public class LyricsParsingTests
         // position 10s + 10s offset -> target 20s -> exact "b" (index 1)
         Assert.Equal(1, LyricsService.FindActiveLineIndex(lines, TimeSpan.FromSeconds(10), offsetMs: 10_000));
     }
+
+    [Fact]
+    public void ParseLrc_StripsSyncCreditLineAtStart()
+    {
+        var lrc = "[00:00] Synced by CoolUser123\n[00:05] First real line\n[00:10] Second line";
+        var lines = LyricsService.ParseLrc(lrc);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal(TimeSpan.FromSeconds(5), lines[0].Timestamp);
+        Assert.Equal("First real line", lines[0].Text);
+        Assert.Equal(TimeSpan.FromSeconds(10), lines[1].Timestamp);
+        Assert.Equal("Second line", lines[1].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_StripsSyncCreditLineInMiddleOfSong()
+    {
+        var lrc = "[00:00] Opening line\n[00:30] LRC by user_42\n[00:35] Middle line\n[00:40] Closing line";
+        var lines = LyricsService.ParseLrc(lrc);
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("Opening line", lines[0].Text);
+        Assert.Equal("Middle line", lines[1].Text);
+        Assert.Equal("Closing line", lines[2].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_StripsMultilingualSyncCreditsAnywhere()
+    {
+        var lrc = "[00:00] Real lyric one\n"
+            + "[00:05] Senkronize eden kullanici\n"
+            + "[00:10] Sincronizado por usuario\n"
+            + "[00:15] Synchronisé par Utilisateur\n"
+            + "[00:20] Synchronisiert von Nutzer\n"
+            + "[00:25] Sincronizzato da Utente\n"
+            + "[00:30] Синхронизировано\n"
+            + "[00:35] Real lyric two";
+        var lines = LyricsService.ParseLrc(lrc);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("Real lyric one", lines[0].Text);
+        Assert.Equal("Real lyric two", lines[1].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_StripsSyncCreditWithNoHandle()
+    {
+        var lrc = "[00:00] Synced by\n[00:05] real line";
+        var lines = LyricsService.ParseLrc(lrc);
+        Assert.Single(lines);
+        Assert.Equal("real line", lines[0].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_DoesNotStripFullSentenceContainingCreditWords()
+    {
+        var lrc = "[00:00] Synced by the rhythm of the night\n[00:05] real line";
+        var lines = LyricsService.ParseLrc(lrc);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("Synced by the rhythm of the night", lines[0].Text);
+        Assert.Equal("real line", lines[1].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_DoesNotStripLyricLineContainingCreditPhrase()
+    {
+        var lrc = "[00:00] This LRC by is just part of the song\n[00:05] real line";
+        var lines = LyricsService.ParseLrc(lrc);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("This LRC by is just part of the song", lines[0].Text);
+        Assert.Equal("real line", lines[1].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_AllCreditLines_AreAllStripped()
+    {
+        var lrc = "[00:00] Synced by user\n[00:05] LRC by someone";
+        Assert.Empty(LyricsService.ParseLrc(lrc));
+    }
 }

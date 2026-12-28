@@ -897,7 +897,7 @@ public sealed class LyricsService
         }
 
         parsed.Sort(static (a, b) => a.Timestamp.CompareTo(b.Timestamp));
-        return StripLeadingCredits(parsed);
+        return StripLeadingCredits(StripSyncCredits(parsed).ToList());
     }
 
     /// <summary>
@@ -919,6 +919,30 @@ public sealed class LyricsService
         }
 
         return lines.GetRange(firstLyricIndex, lines.Count - firstLyricIndex);
+    }
+
+    /// <summary>
+    /// Removes sync/lyric-credit lines (e.g. "Synced by user", multilingual equivalents) from
+    /// <i>anywhere</i> in the song — not just the start or end. Lines that merely contain these
+    /// words as part of a longer sentence are preserved because the regex is anchored to the full line.
+    /// </summary>
+    private static IReadOnlyList<LyricLine> StripSyncCredits(List<LyricLine> lines)
+    {
+        if (lines.Count == 0)
+        {
+            return lines;
+        }
+
+        var kept = new List<LyricLine>(lines.Count);
+        foreach (var line in lines)
+        {
+            if (!SyncCreditRegex.IsMatch(line.Text))
+            {
+                kept.Add(line);
+            }
+        }
+
+        return kept.Count == lines.Count ? lines : kept;
     }
 
     /// <summary>
@@ -1223,6 +1247,30 @@ public sealed class LyricsService
     private static readonly Regex LeadingCreditRegex = new(
         @"^(?:作[词詞]人?|作曲人?|[编編]曲人?|制[作]人|製作人|混音[师師]?|母[带帶][师師]?|[录錄]音[室师師]?|和[声聲]|[监監]制|出品|发[行]|發行|[统統][筹籌]|文案|封面|演唱|原唱|翻唱|吉他|[贝貝]斯|鼓|[键鍵][盘盤]|弦[乐樂]|[后後]期|[词詞曲编編])\s*[:：]",
         RegexOptions.Compiled, RegexTimeout);
+
+    /// <summary>
+    /// Matches a line that consists <i>solely</i> of a sync/lyrics credit (e.g. "Synced by user",
+    /// "LRC by user", "Senkronize eden kullanici", "Sincronizado por usuario", ...). It is anchored
+    /// to the whole line so ordinary lyric sentences that merely contain these words are kept. After
+    /// the credit phrase, an optional short handle of up to 3 whitespace-separated tokens is allowed
+    /// (a real credit handle); longer sentence continuations fall through and are not stripped.
+    /// </summary>
+    private static readonly Regex SyncCreditRegex = new(
+        @"^\s*(?:" +
+        @"synced?\s+by|" +
+        @"synchronized\s+by|" +
+        @"lrc\s+by|" +
+        @"senkronize\s+eden|" +
+        @"senkronizasyon|" +
+        @"sincronizado\s+por|" +
+        @"sincronizada\s+por|" +
+        @"synchronis[ée]e?\s+par|" +
+        @"synchronisiert\s+von|" +
+        @"sincronizzato\s+da|" +
+        @"синхронизировано(?:\s+от)?" +
+        @")" +
+        @"(?:\s+\S+){0,3}\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
 
     private sealed class LrcItem
     {

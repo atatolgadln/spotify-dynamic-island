@@ -1165,7 +1165,7 @@ public sealed class LyricsService
 
             return new LyricsResult
             {
-                Lines = StripLeadingCredits(lines),
+                Lines = StripLeadingCredits(StripSyncCredits(lines).ToList()),
                 PlainLyrics = envelope.PlainLyrics,
                 FromCache = true,
             };
@@ -1257,7 +1257,7 @@ public sealed class LyricsService
     /// </summary>
     private static readonly Regex SyncCreditRegex = new(
         @"^\s*(?:" +
-        @"synced?\s+by|" +
+        @"sync(?:ed)?\s+by|" +
         @"synchronized\s+by|" +
         @"lrc\s+by|" +
         @"senkronize\s+eden|" +
@@ -1269,7 +1269,7 @@ public sealed class LyricsService
         @"sincronizzato\s+da|" +
         @"синхронизировано(?:\s+от)?" +
         @")" +
-        @"(?:\s+\S+){0,3}\s*$",
+        @"(?:\s*[:：\-])?(?:\s+\S+){0,3}\s*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
 
     private sealed class LrcItem

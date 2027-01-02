@@ -363,31 +363,36 @@
 
                                 <Button x:Name="ShuffleButton" Grid.Column="0"
                                         Width="36" Height="36"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                         Style="{StaticResource IconButtonStyle}"
                                         AutomationProperties.Name="Shuffle"
                                         Foreground="#80FFFFFF"
                                         ToolTip="{x:Static services:Strings.TooltipShuffle}"
                                         Click="OnShuffleClick">
-                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <Grid Width="36" Height="36">
                                         <TextBlock x:Name="ShuffleGlyph"
                                                    FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                                   FontSize="16.5" Text="&#xE8B1;"
-                                                   HorizontalAlignment="Center" />
-                                        <Ellipse x:Name="ShuffleDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
-                                                 Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
-                                    </StackPanel>
+                                                   FontSize="16" LineHeight="16" LineStackingStrategy="BlockLineHeight"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   Text="&#xE8B1;" />
+                                        <Ellipse x:Name="ShuffleDot" Width="3.5" Height="3.5" Margin="0,0,0,2"
+                                                 Fill="#1DB954" Visibility="Hidden"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Bottom" />
+                                    </Grid>
                                 </Button>
 
                                 <Button x:Name="PrevButton" Grid.Column="1"
                                         Width="40" Height="40"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                         Style="{StaticResource IconButtonStyle}"
                                         AutomationProperties.Name="Previous track"
                                         Click="OnPreviousClick">
-                                    <Path Style="{StaticResource GlyphPathStyle}" Width="19" Height="15"
+                                    <Path Style="{StaticResource GlyphPathStyle}" Width="18" Height="15"
                                           Data="M 0,0 L 2.2,0 L 2.2,13 L 0,13 Z M 3.5,6.5 L 15,0 L 15,13 Z" />
                                 </Button>
 
                                 <Button x:Name="PlayPauseButton" Grid.Column="2"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                         Style="{StaticResource PlayPauseButtonStyle}"
                                         AutomationProperties.Name="Play / pause"
                                         Tag="False"
@@ -395,28 +400,32 @@
 
                                 <Button x:Name="NextButton" Grid.Column="3"
                                         Width="40" Height="40"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                         Style="{StaticResource IconButtonStyle}"
                                         AutomationProperties.Name="Next track"
                                         Click="OnNextClick">
-                                    <Path Style="{StaticResource GlyphPathStyle}" Width="19" Height="15"
-                                          Data="M 0,0 L 11.5,6.5 L 0,13 Z M 13.8,0 L 16,0 L 16,13 L 13.8,13 Z" />
+                                    <Path Style="{StaticResource GlyphPathStyle}" Width="18" Height="15"
+                                          Data="M 0,0 L 11.5,6.5 L 0,13 Z M 12.8,0 L 15,0 L 15,13 L 12.8,13 Z" />
                                 </Button>
 
                                 <Button x:Name="RepeatButton" Grid.Column="4"
                                         Width="36" Height="36"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                         Style="{StaticResource IconButtonStyle}"
                                         AutomationProperties.Name="Repeat"
                                         Foreground="#80FFFFFF"
                                         ToolTip="{x:Static services:Strings.TooltipRepeat}"
                                         Click="OnRepeatClick">
-                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <Grid Width="36" Height="36">
                                         <TextBlock x:Name="RepeatGlyph"
                                                    FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                                   FontSize="16.5" Text="&#xE8EE;"
-                                                   HorizontalAlignment="Center" />
-                                        <Ellipse x:Name="RepeatDot" Width="3.5" Height="3.5" Margin="0,2,0,0"
-                                                 Fill="#1DB954" Visibility="Hidden" HorizontalAlignment="Center" />
-                                    </StackPanel>
+                                                   FontSize="16" LineHeight="16" LineStackingStrategy="BlockLineHeight"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   Text="&#xE8EE;" />
+                                        <Ellipse x:Name="RepeatDot" Width="3.5" Height="3.5" Margin="0,0,0,2"
+                                                 Fill="#1DB954" Visibility="Hidden"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Bottom" />
+                                    </Grid>
                                 </Button>
                             </Grid>
                         </Grid>

@@ -96,11 +96,13 @@ public partial class MainWindow
     {
         var ease = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn };
         var dur = TimeSpan.FromMilliseconds(180);
+        double targetOpacity = show ? Math.Clamp(_pillOpacity, 0.70, 1.0) : 0.0;
 
         PillSlideTransform.BeginAnimation(TranslateTransform.YProperty,
             new DoubleAnimation(show ? 0.0 : -56.0, dur) { EasingFunction = ease });
         Pill.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(show ? 1.0 : 0.0, dur) { EasingFunction = ease });
+            new DoubleAnimation(Pill.Opacity, targetOpacity, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        Pill.Opacity = targetOpacity;
     }
 
     private void OnTopEdgeMouseEnter(object sender, MouseEventArgs e)
@@ -128,6 +130,17 @@ public partial class MainWindow
     {
         if (_isDisposed)
         {
+            return;
+        }
+
+        // A pinned expanded card is never auto-hidden or collapsed.
+        if (_isExpandedPinned)
+        {
+            if (_autoHiddenByPause && _isDockedHidden)
+            {
+                PinNotch();
+            }
+
             return;
         }
 

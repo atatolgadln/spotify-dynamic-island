@@ -272,7 +272,14 @@ public partial class MainWindow : Window
 
         if (Pill is not null)
         {
-            Pill.Opacity = Math.Clamp(_pillOpacity, 0.70, 1.0);
+            // Only touch opacity when the pill is visible; a hidden pill must stay at 0
+            // so the HideToTopEdge fade-out clock (FillBehavior.Stop) doesn't remain
+            // attached and block later local assignments.
+            if (!_isDockedHidden || _isPeeking)
+            {
+                Pill.BeginAnimation(OpacityProperty, null);
+                Pill.Opacity = Math.Clamp(_pillOpacity, 0.70, 1.0);
+            }
         }
     }
 
@@ -360,7 +367,7 @@ public partial class MainWindow : Window
         ApplyPerformanceTargets();
         UpdatePinToggleVisual();
 
-        if (_isExpandedPinned)
+        if (_isExpandedPinned && (!_isDockedHidden || _isPeeking))
         {
             ExpandPill();
         }
@@ -420,6 +427,8 @@ public partial class MainWindow : Window
         {
             Pill.BeginAnimation(WidthProperty, null);
             Pill.BeginAnimation(HeightProperty, null);
+            Pill.BeginAnimation(OpacityProperty, null);
+            PillSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
             PlayPauseButton.BeginAnimation(OpacityProperty, null);
             ExpandedLayer.BeginAnimation(OpacityProperty, null);
             CollapsedLayer.BeginAnimation(OpacityProperty, null);
@@ -499,6 +508,10 @@ public partial class MainWindow : Window
         _settings = _settingsService.Load();
         _lyricsEnabledForView = _settings.ShowLyricsInExpanded;
         _isExpandedPinned = _settings.PinExpanded;
+        if (_isExpandedPinned && !_isExpanded && (!_isDockedHidden || _isPeeking))
+        {
+            ExpandPill();
+        }
         _pillScale = Math.Clamp(_settings.PillScale, 0.5, 2.0);
         _pillOpacity = Math.Clamp(_settings.PillOpacity, 0.70, 1.0);
         RefreshPosition();
@@ -896,7 +909,7 @@ public partial class MainWindow : Window
             _ = SeekSafelyAsync(target);
         }
 
-        if (((_isExpanded && !_isExpandedPinned) || (_settings.AutoHideWhenPaused && _track?.IsPlaying != true))
+        if (((_isExpanded && !_isExpandedPinned) || (!_isExpandedPinned && _settings.AutoHideWhenPaused && _track?.IsPlaying != true))
             && !_pointerInsidePill && !SeekBar.IsDragging)
         {
             DispatcherTimer timer = EnsureCollapseTimer();

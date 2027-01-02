@@ -320,6 +320,10 @@ namespace SpotifyDynamicIsland
 
             CloseTrayMenu();
 
+            // Reload settings so the tray menu never overwrites PinExpanded / ShowLyricsInExpanded
+            // saved by MainWindow with stale startup settings captured at app launch.
+            _settings = _settingsService.Load();
+
             var menu = new TrayMenuWindow(
                 _settings,
                 _settingsService,

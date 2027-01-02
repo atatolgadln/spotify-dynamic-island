@@ -288,6 +288,8 @@ public partial class MainWindow
                 CollapsePill();
             }
         }
+
+        e.Handled = true;
     }
 
     private void UpdatePinToggleVisual()
@@ -318,7 +320,7 @@ public partial class MainWindow
 
         if ((_isExpanded && !_isExpandedPinned)
             || (_isDockedHidden && _isPeeking)
-            || (_settings.AutoHideWhenPaused && _track?.IsPlaying != true))
+            || (!_isExpandedPinned && _settings.AutoHideWhenPaused && _track?.IsPlaying != true))
         {
             DispatcherTimer timer = EnsureCollapseTimer();
             timer.Interval = TimeSpan.FromMilliseconds(CollapseDelayMs);
